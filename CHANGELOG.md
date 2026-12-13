@@ -74,6 +74,11 @@ it settles are marked [VERIFY live] in `src/config.ts`.
 - `npm run probe:live` (`scripts/probe-live.mjs`, not shipped): one small
   request per docs-derived claim, sent with `skipValidation`, results and
   images written to a temp directory. Spends money (~14 images, mostly `low`).
+- `npm run battery:live` (`scripts/battery-live.mjs`, not shipped): every route
+  end to end against the live API with validation on and parameters set,
+  checking image counts, echoed fields and saved-file formats; `--plan`,
+  `--budget`, `--only`, `--image-url`. The probe's PNG fixtures moved to
+  `scripts/lib/fixtures.mjs` so both scripts share them.
 - `npm run check:reference` also compares the `output_format` and `complexity`
   enums and the `safety_identifier` limit, and checks that each deprecation row
   names the replacements we tell users to migrate to (`--control` proves the

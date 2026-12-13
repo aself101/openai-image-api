@@ -69,7 +69,8 @@
     "test:watch": "vitest watch",
     "test:ui": "vitest --ui",
     "test:coverage": "vitest run --coverage",
-    "probe:live": "node scripts/probe-live.mjs"
+    "probe:live": "node scripts/probe-live.mjs",
+    "battery:live": "node scripts/battery-live.mjs"
   },
   "keywords": [
     "openai",
