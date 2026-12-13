@@ -862,6 +862,10 @@ describe('OpenAIImageAPI', () => {
         fast.generateImageEdit({ image: { file_id: 'file-1' }, prompt: 'x', output_format: 'svg', svg: effortOnly })
       ).rejects.toThrow('svg needs svg.model');
       expect(axios.post).not.toHaveBeenCalled();
+      // with another output format the real problem is named, not svg.model
+      await expect(
+        fast.generateImageEdit({ image: png, prompt: 'x', output_format: 'png', svg: effortOnly })
+      ).rejects.toThrow('svg options are only valid with output_format "svg"');
       // compacts to nothing: sent without svg, on both endpoints
       await fast.generateImage({ prompt: 'x', output_format: 'svg', svg: {} });
       await fast.generateImageEdit({

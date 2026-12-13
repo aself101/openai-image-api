@@ -27,6 +27,7 @@ import {
   toWinstonLevel,
   logger,
   setLogLevel,
+  sendLogsToStderr,
 } from '../src/utils.js';
 import { Readable, Writable } from 'stream';
 import winston from 'winston';
@@ -348,6 +349,22 @@ describe('Utility Functions', () => {
       expect(toWinstonLevel('warn')).toBe('warn');
       expect(toWinstonLevel('ERROR')).toBe('error');
       expect(() => toWinstonLevel('LOUD')).toThrow('Unknown log level "LOUD"');
+    });
+
+    it('sendLogsToStderr replaces only the package console transport, keeping one a consumer added', () => {
+      const mine = new winston.transports.Console();
+      logger.add(mine);
+      try {
+        sendLogsToStderr();
+        const consoles = logger.transports.filter((t) => t instanceof winston.transports.Console);
+        expect(consoles).toContain(mine);
+        expect(consoles).toHaveLength(2);
+        // the package's own transport now routes every level to stderr
+        const pkg = consoles.find((t) => t !== mine) as unknown as { stderrLevels: Record<string, boolean> };
+        expect(Object.keys(pkg.stderrLevels).sort()).toEqual(['debug', 'error', 'info', 'warn']);
+      } finally {
+        logger.remove(mine);
+      }
     });
 
     it('setLogLevel(WARNING) must still emit warnings and errors to the transport', () => {

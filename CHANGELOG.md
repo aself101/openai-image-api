@@ -17,8 +17,9 @@ README "Migrating from 3.x". Every claim below was checked against OpenAI's
 reference, guide, changelog and deprecations page on 2026-12-12, then against the
 live API on 2026-12-13 with `npm run battery:live` (every route, validation on;
 24 PASS, 4 WARN for undelivered partial images, 1 DECIDES, 1 SKIPPED). Where the
-live API contradicted the docs reading, the entry below says so. Items the
-battery did not reach keep their [VERIFY live] marker in `src/config.ts`.
+live API contradicted the docs reading, the entry below says so. The one
+claim neither the battery nor `npm run probe:live` could reach — the shape of
+an SSE `error` event — keeps its [VERIFY] marker in `src/api.ts`.
 
 ### Added
 

@@ -85,7 +85,7 @@ const probes = [
   },
   {
     id: 'flare-25-complexity',
-    claim: 'gpt-image-2.5-flare and complexity (config: provisional, sent with a warning)',
+    claim: 'gpt-image-2.5-flare and complexity (config: refused; the API refused it 2026-12-13)',
     expect: 'decides',
     run: () => api.generateImage({ prompt: 'a red apple', model: 'gpt-image-2.5-flare', ...LOW, complexity: 'low' }),
   },
@@ -183,7 +183,7 @@ const probes = [
   },
   {
     id: 'gif-25',
-    claim: 'GIF output on gpt-image-2.5-flare (config: provisional, sent with a warning; guide scopes GIF to 2.6)',
+    claim: 'GIF output on gpt-image-2.5-flare (config: refused; the API refused it 2026-12-13)',
     expect: 'decides',
     run: () =>
       api.generateImage({

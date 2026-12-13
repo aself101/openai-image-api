@@ -62,6 +62,12 @@ const argValue = (flag) => {
   if (value === undefined || value.startsWith('--')) usage(`${flag} needs a value`);
   return value;
 };
+const KNOWN_FLAGS = new Set(['--plan', '--only', '--budget', '--image-url', '--svg-model', '--out']);
+const VALUE_FLAGS = new Set(['--only', '--budget', '--image-url', '--svg-model', '--out']);
+for (let i = 0; i < args.length; i++) {
+  if (!KNOWN_FLAGS.has(args[i])) usage(`unknown argument "${args[i]}"`);
+  if (VALUE_FLAGS.has(args[i])) i++;
+}
 const plan = args.includes('--plan');
 const only = argValue('--only')?.split(',');
 const budget = Number(argValue('--budget') ?? 15);
@@ -194,11 +200,18 @@ async function uploadScene() {
     try {
       message = JSON.parse(text)?.error?.message ?? message;
     } catch {
-      // not JSON; the status says enough
+      // AUDIT-OK(no_empty_catch): not JSON; the HTTP status set above says enough
     }
     throw Object.assign(new Error(`Files API upload: ${message}`), { status: res.status });
   }
-  return JSON.parse(text).id;
+  let id;
+  try {
+    id = JSON.parse(text)?.id;
+  } catch {
+    // AUDIT-OK(no_empty_catch): a non-JSON 200 falls through to the id check
+  }
+  if (typeof id !== 'string') throw new Error(`Files API upload: no file id in the response (${text.slice(0, 120)})`);
+  return id;
 }
 
 /**
@@ -781,6 +794,8 @@ const rows = [
 // ---------------------------------------------------------------------------
 
 const selected = rows.filter((r) => !only || only.includes(r.id));
+const unknownRows = (only ?? []).filter((id) => !rows.some((r) => r.id === id));
+if (unknownRows.length > 0) usage(`--only names no such row: ${unknownRows.join(', ')}`);
 if (plan) {
   for (const r of selected)
     console.log(

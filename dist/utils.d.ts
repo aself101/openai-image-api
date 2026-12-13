@@ -46,6 +46,10 @@ export { logger };
  * "Fetched … page(s)") reached stdout ahead of the report, so
  * `openai-img cost --json | jq` failed (live battery, 2026-12-13). The image
  * commands keep their 3.x streams.
+ *
+ * Process-wide and one-way: it is meant for a CLI process that does one thing.
+ * Only the package's own console transport is replaced; a transport a
+ * consumer added to `logger` is left in place.
  */
 export declare function sendLogsToStderr(): void;
 /**

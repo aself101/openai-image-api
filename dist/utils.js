@@ -16,13 +16,16 @@ import fs from 'fs/promises';
 import path from 'path';
 import { randomBytes } from 'crypto';
 import winston from 'winston';
+// The module logger's own console transport; sendLogsToStderr replaces this
+// one and leaves any transport a consumer added alone
+let packageConsole = new winston.transports.Console();
 // Configure module logger
 const logger = winston.createLogger({
     level: 'info',
     format: winston.format.combine(winston.format.timestamp(), winston.format.printf(({ timestamp, level, message }) => {
         return `${String(timestamp)} - ${level.toUpperCase()} - ${String(message)}`;
     })),
-    transports: [new winston.transports.Console()],
+    transports: [packageConsole],
 });
 /**
  * Set the logging level.
@@ -73,13 +76,16 @@ let consoleOptions = {};
  * "Fetched … page(s)") reached stdout ahead of the report, so
  * `openai-img cost --json | jq` failed (live battery, 2026-12-13). The image
  * commands keep their 3.x streams.
+ *
+ * Process-wide and one-way: it is meant for a CLI process that does one thing.
+ * Only the package's own console transport is replaced; a transport a
+ * consumer added to `logger` is left in place.
  */
 export function sendLogsToStderr() {
     consoleOptions = { stderrLevels: ALL_LEVELS };
-    for (const transport of logger.transports.filter((t) => t instanceof winston.transports.Console)) {
-        logger.remove(transport);
-    }
-    logger.add(new winston.transports.Console(consoleOptions));
+    logger.remove(packageConsole);
+    packageConsole = new winston.transports.Console(consoleOptions);
+    logger.add(packageConsole);
 }
 /**
  * Create a winston logger in the package's format at a package LogLevel.

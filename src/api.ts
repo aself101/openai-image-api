@@ -780,7 +780,9 @@ export class OpenAIImageAPI {
    * nothing (`{}`, a null effort) is absent, as an empty mask is.
    */
   private _requireSvgModel(params: StreamImageParams | StreamEditImageParams): void {
-    if (this.skipValidation) return;
+    // With another output format, validateModelParams names the real problem
+    // ("svg options are only valid with output_format svg")
+    if (this.skipValidation || params.output_format !== 'svg') return;
     const sent = this._sharedOptionalFields(params).svg as { model?: unknown } | undefined;
     if (sent && sent.model === undefined) {
       this._reject(
