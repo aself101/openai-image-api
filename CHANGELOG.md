@@ -12,6 +12,8 @@ heading at release time.
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-13
+
 GPT Image 2.6 (OpenAI changelog 2026-11-04) and the 1.x shutdowns. Breaking; see
 README "Migrating from 3.x". Every claim below was checked against OpenAI's
 reference, guide, changelog and deprecations page on 2026-12-12, then against the
@@ -517,6 +519,7 @@ Co-Authored-By: Claude <noreply@anthropic.com>
 - Organization verification requirements for GPT Image 1
 
 [1.0.0]: https://github.com/aself101/openai-image-api/releases/tag/v1.0.0
-[Unreleased]: https://github.com/aself101/openai-image-api/compare/v3.1.0...HEAD
+[Unreleased]: https://github.com/aself101/openai-image-api/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/aself101/openai-image-api/compare/v3.1.0...v4.0.0
 [3.1.0]: https://github.com/aself101/openai-image-api/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/aself101/openai-image-api/compare/v2.1.1...v3.0.0
