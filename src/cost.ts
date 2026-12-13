@@ -535,8 +535,19 @@ export type ModelCostQuantities = Record<Exclude<keyof ModelCostBreakdown, 'tota
 export interface ModelAssessment {
   /** Model id as the cost side names it, else as the usage side names it */
   model: string;
-  /** Model id as the usage side names it, when present */
+  /**
+   * Model id as the usage side names it, when present. When several usage
+   * models were pooled into this cost row it is the first of
+   * `activity_models` (the exact match, if there is one).
+   */
   activity_model: string | null;
+  /**
+   * Every usage model whose activity this row carries, exact match first.
+   * More than one when the cost side bills dated snapshots under the base id
+   * (observed 2026-12-13: `gpt-image-2.5-flare-2026-09-08` usage, billed as
+   * `gpt-image-2.5-flare`).
+   */
+  activity_models: string[];
   family: string;
   match: ModelMatch;
   requests: number | null;
@@ -706,12 +717,13 @@ function assessModels(a: ScopeAgg): ModelAssessment[] {
 
   const build = (
     costModel: string | null,
-    activityModel: string | null,
+    activityModels: string[],
     match: ModelMatch,
     costRows: CostRow[],
     activityRows: ActivityRow[]
   ): ModelAssessment => {
     const warnings: string[] = [];
+    const activityModel = activityModels[0] ?? null;
     const cost: Record<ComponentKey, bigint | null> = {
       image_input: null,
       image_cached_input: null,
@@ -769,8 +781,10 @@ function assessModels(a: ScopeAgg): ModelAssessment[] {
         }
       }
     }
-    if (match === 'family')
-      warnings.push(`matched by model family: cost names "${costModel ?? ''}", usage names "${activityModel ?? ''}"`);
+    if (match === 'family') {
+      const names = activityModels.map((m) => `"${m}"`).join(', ');
+      warnings.push(`matched by model family: cost names "${costModel ?? ''}", usage names ${names}`);
+    }
     if (match === 'cost_only') warnings.push('cost rows with no usage rows for this model at this scope and day');
     if (match === 'activity_only')
       warnings.push(
@@ -781,6 +795,7 @@ function assessModels(a: ScopeAgg): ModelAssessment[] {
     return {
       model: costModel ?? activityModel ?? UNKNOWN,
       activity_model: activityModel,
+      activity_models: activityModels,
       family: modelFamily(costModel ?? activityModel ?? ''),
       match,
       requests,
@@ -799,30 +814,45 @@ function assessModels(a: ScopeAgg): ModelAssessment[] {
     };
   };
 
+  // Join usage to cost: exact ids first, then every remaining usage model
+  // whose family has exactly one cost model. Many-to-one, because the cost
+  // side can bill several dated snapshots under one base id; through 4.0.0
+  // the join was one-to-one, so an exact base match left its snapshot's usage
+  // `activity_only` with a "re-run later" notice no re-run could clear, and
+  // the base row failed `tokens_reconcile` by exactly the snapshot's tokens.
+  // A family with two cost models is ambiguous and stays unjoined.
+  const joined = new Map<string, string[]>([...costByModel.keys()].map((c) => [c, []]));
+  for (const model of activityByModel.keys()) {
+    if (joined.has(model)) joined.get(model)?.push(model);
+  }
+  const costByFamily = new Map<string, string[]>();
+  for (const c of costByModel.keys()) {
+    costByFamily.set(modelFamily(c), [...(costByFamily.get(modelFamily(c)) ?? []), c]);
+  }
+  const unjoined: string[] = [];
+  for (const model of [...activityByModel.keys()].sort()) {
+    if (joined.has(model)) continue;
+    const owners = costByFamily.get(modelFamily(model)) ?? [];
+    if (owners.length === 1 && owners[0] !== undefined) joined.get(owners[0])?.push(model);
+    else unjoined.push(model);
+  }
+
   const out: ModelAssessment[] = [];
-  const claimed = new Set<string>();
   for (const [costModel, costRows] of costByModel) {
-    let activityModel: string | null = null;
-    let match: ModelMatch = 'cost_only';
-    if (activityByModel.has(costModel)) {
-      activityModel = costModel;
-      match = 'exact';
-    } else {
-      const fam = modelFamily(costModel);
-      const candidates = [...activityByModel.keys()].filter((m) => !claimed.has(m) && modelFamily(m) === fam);
-      if (candidates.length === 1) {
-        activityModel = candidates[0] ?? null;
-        match = 'family';
-      }
-    }
-    if (activityModel) claimed.add(activityModel);
+    const models = joined.get(costModel) ?? [];
+    const match: ModelMatch =
+      models.length === 0 ? 'cost_only' : models.every((m) => m === costModel) ? 'exact' : 'family';
     out.push(
-      build(costModel, activityModel, match, costRows, activityModel ? (activityByModel.get(activityModel) ?? []) : [])
+      build(
+        costModel,
+        models,
+        match,
+        costRows,
+        models.flatMap((m) => activityByModel.get(m) ?? [])
+      )
     );
   }
-  for (const [model, rows] of activityByModel) {
-    if (!claimed.has(model)) out.push(build(null, model, 'activity_only', [], rows));
-  }
+  for (const model of unjoined) out.push(build(null, [model], 'activity_only', [], activityByModel.get(model) ?? []));
   return out.sort((x, y) => x.model.localeCompare(y.model));
 }
 

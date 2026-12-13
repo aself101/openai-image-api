@@ -293,6 +293,71 @@ describe('assessImageCosts', () => {
     expect(report.totals.by_model[0]).toMatchObject({ family: 'gpt-image-1', requests: 2, image_cost: '0.02' });
   });
 
+  // Live 2026-12-13: usage named gpt-image-2.5-flare and its dated snapshot;
+  // costs billed both under gpt-image-2.5-flare. Image output 1634 + 392 = 2026
+  // and text input 463 + 18 = 481 on the cost side.
+  it('pools a dated snapshot billed under the base id into the base cost row', () => {
+    const report = assessImageCosts(
+      none,
+      [
+        page([
+          bucket(T0, [
+            comp({ num_model_requests: 8, input_text_tokens: 463, output_image_tokens: 1634 }),
+            comp({
+              model: 'gpt-image-2.5-flare-2026-09-08',
+              num_model_requests: 2,
+              input_text_tokens: 18,
+              output_image_tokens: 392,
+            }),
+          ]),
+        ]),
+      ],
+      [
+        page([
+          bucket(T0, [
+            cost('0.06078', { quantity: 2026 }),
+            cost('0.002405', { line_item: 'gpt-image-2.5-flare text, input', quantity: 481 }),
+          ]),
+        ]),
+      ],
+      range
+    );
+    const models = report.rows[0].models;
+    expect(models).toHaveLength(1);
+    expect(models[0]).toMatchObject({
+      model: 'gpt-image-2.5-flare',
+      activity_model: 'gpt-image-2.5-flare',
+      activity_models: ['gpt-image-2.5-flare', 'gpt-image-2.5-flare-2026-09-08'],
+      match: 'family',
+      requests: 10,
+      output_image_tokens: 2026,
+      input_text_tokens: 481,
+      tokens_reconcile: true,
+    });
+    expect(models[0].warnings.join('\n')).not.toMatch(/re-run later|usage reports/);
+  });
+
+  it('leaves a snapshot unjoined when its family has two cost models', () => {
+    const report = assessImageCosts(
+      none,
+      [page([bucket(T0, [comp({ model: 'gpt-image-1-2025-12-01' })])])],
+      [
+        page([
+          bucket(T0, [
+            cost('0.01', { line_item: 'gpt-image-1 image, output' }),
+            cost('0.01', { line_item: 'gpt-image-1-2025-04-23 image, output' }),
+          ]),
+        ]),
+      ],
+      range
+    );
+    expect(report.rows[0].models.map((m) => [m.model, m.match])).toEqual([
+      ['gpt-image-1', 'cost_only'],
+      ['gpt-image-1-2025-04-23', 'cost_only'],
+      ['gpt-image-1-2025-12-01', 'activity_only'],
+    ]);
+  });
+
   it('reports one-sided models as cost_only / activity_only', () => {
     const report = assessImageCosts(
       none,

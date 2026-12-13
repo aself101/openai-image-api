@@ -305,8 +305,19 @@ export type ModelCostQuantities = Record<Exclude<keyof ModelCostBreakdown, 'tota
 export interface ModelAssessment {
     /** Model id as the cost side names it, else as the usage side names it */
     model: string;
-    /** Model id as the usage side names it, when present */
+    /**
+     * Model id as the usage side names it, when present. When several usage
+     * models were pooled into this cost row it is the first of
+     * `activity_models` (the exact match, if there is one).
+     */
     activity_model: string | null;
+    /**
+     * Every usage model whose activity this row carries, exact match first.
+     * More than one when the cost side bills dated snapshots under the base id
+     * (observed 2026-12-13: `gpt-image-2.5-flare-2026-09-08` usage, billed as
+     * `gpt-image-2.5-flare`).
+     */
+    activity_models: string[];
     family: string;
     match: ModelMatch;
     requests: number | null;

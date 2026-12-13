@@ -248,7 +248,7 @@ Within one UTC day and one project + API-key scope, joining by model id: usage `
 
 ### Output changes
 
-Per row: `partial`, `output_image_tokens`, `input_image_tokens`, `average_cost_per_request`, `excluded_foreign_currency`, and `models[]` — one entry per model at that scope and day with `match` (`exact` | `family` | `cost_only` | `activity_only`), request and token counts, a per-component cost breakdown (`image_input`, `image_cached_input`, `image_output`, `text_input`, `text_cached_input`, `text_output`, `total`), the cost-side `cost_quantities`, `tokens_reconcile`, and averages. Report-level: `observed_models`, `totals.output_image_tokens`, `totals.by_model` (per family and currency). `attribution_level` keeps its four values and its meaning.
+Per row: `partial`, `output_image_tokens`, `input_image_tokens`, `average_cost_per_request`, `excluded_foreign_currency`, and `models[]` — one entry per cost model (or unjoined usage model) at that scope and day with `match` (`exact` | `family` | `cost_only` | `activity_only`), `activity_model` and `activity_models` (every usage model pooled into the entry; the family join is many-to-one since 4.0.1, because dated snapshots can be billed under the base id), request and token counts, a per-component cost breakdown (`image_input`, `image_cached_input`, `image_output`, `text_input`, `text_cached_input`, `text_output`, `total`), the cost-side `cost_quantities`, `tokens_reconcile`, and averages. Report-level: `observed_models`, `totals.output_image_tokens`, `totals.by_model` (per family and currency). `attribution_level` keeps its four values and its meaning.
 
 ### Acceptance criteria — status
 

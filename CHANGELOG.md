@@ -28,6 +28,27 @@ heading at release time.
   **Behaviour change for one accepted input:** `maxAttempts: 0` (and negative
   values) used to be clamped to 1 silently; it now throws. Not reachable from
   the CLI, which passes none of these options. Tracker `2de50178`, `8c47954c`.
+- **`cost`: a dated snapshot billed under its base model id is joined to it.**
+  The usage-to-cost join was one-to-one, so when usage named both
+  `gpt-image-2.5-flare` and `gpt-image-2.5-flare-2026-09-08` and costs billed
+  both under `gpt-image-2.5-flare` (observed live 2026-12-13), the base row
+  claimed only its exact match: it failed `tokens_reconcile` by exactly the
+  snapshot's tokens (image output 1634 vs 2026), and the snapshot showed as
+  `activity_only` with a "costs post after usage; re-run later" notice that no
+  re-run could clear. The join is now many-to-one: exact ids first, then every
+  remaining usage model whose family has exactly one cost model. The pooled
+  row's `match` is `family` and its warning names every usage model.
+  `requests`, the token counts and `average_cost_per_request` now cover the
+  pooled activity, and `totals` is unchanged (it was already per family).
+  **Also fixed:** when a family had two cost models and an unmatched snapshot,
+  the snapshot was joined to whichever cost model came first, an arbitrary pick.
+  It is now left `activity_only`.
+
+### Added
+
+- **`activity_models` on each `cost --json` model entry:** every usage model
+  the row carries, exact match first. `activity_model` stays, as the first of
+  them.
 
 ## [4.0.0] - 2026-12-13
 
