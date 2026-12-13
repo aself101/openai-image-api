@@ -148,7 +148,9 @@ export declare class OpenAIImageAPI {
     /**
      * Append fields to a multipart form, flattening nested objects into bracket
      * keys (`svg[reasoning][effort]`). The guide names `svg[model]` for multipart;
-     * deeper keys follow the same convention. [VERIFY live: svg[reasoning][effort]]
+     * deeper keys follow the same convention, and the live API accepted
+     * `svg[reasoning][effort]` on an edit (scripts/battery-live.mjs row
+     * edit-multipart-svg-effort, 2026-12-13).
      */
     private _appendFormFields;
     /**
@@ -174,6 +176,16 @@ export declare class OpenAIImageAPI {
      * request is sent as-is and the API's own answer is what the caller gets.
      */
     private _validate;
+    /**
+     * Refuse an svg object that would be sent without svg.model. The reference
+     * allows two shapes on both endpoints: "When model selection is enabled,
+     * supply svg.model. When model selection is disabled, omit this object."
+     * An effort-only svg fits neither. Live, generations and edits both answer
+     * 400 "SVG generation requires 'svg.model'" (scripts/battery-live.mjs,
+     * 2026-12-13); until then edits let it through. An svg that compacts to
+     * nothing (`{}`, a null effort) is absent, as an empty mask is.
+     */
+    private _requireSvgModel;
     /**
      * Shared pre-flight for generation requests.
      */

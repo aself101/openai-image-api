@@ -634,7 +634,9 @@ export class OpenAIImageAPI {
   /**
    * Append fields to a multipart form, flattening nested objects into bracket
    * keys (`svg[reasoning][effort]`). The guide names `svg[model]` for multipart;
-   * deeper keys follow the same convention. [VERIFY live: svg[reasoning][effort]]
+   * deeper keys follow the same convention, and the live API accepted
+   * `svg[reasoning][effort]` on an edit (scripts/battery-live.mjs row
+   * edit-multipart-svg-effort, 2026-12-13).
    */
   private _appendFormFields(form: FormData, fields: Record<string, unknown>, prefix?: string): void {
     for (const [key, value] of Object.entries(fields)) {
@@ -766,7 +768,26 @@ export class OpenAIImageAPI {
           : '';
       this._reject(`Parameter validation failed:\n  - ${validation.errors.join('\n  - ')}${hint}`, 'validation_error');
     }
-    for (const warning of validation.warnings) this.logger.warn(warning);
+  }
+
+  /**
+   * Refuse an svg object that would be sent without svg.model. The reference
+   * allows two shapes on both endpoints: "When model selection is enabled,
+   * supply svg.model. When model selection is disabled, omit this object."
+   * An effort-only svg fits neither. Live, generations and edits both answer
+   * 400 "SVG generation requires 'svg.model'" (scripts/battery-live.mjs,
+   * 2026-12-13); until then edits let it through. An svg that compacts to
+   * nothing (`{}`, a null effort) is absent, as an empty mask is.
+   */
+  private _requireSvgModel(params: StreamImageParams | StreamEditImageParams): void {
+    if (this.skipValidation) return;
+    const sent = this._sharedOptionalFields(params).svg as { model?: unknown } | undefined;
+    if (sent && sent.model === undefined) {
+      this._reject(
+        'svg needs svg.model (projects with SVG model selection); without model selection, omit svg entirely',
+        'validation_error'
+      );
+    }
   }
 
   /**
@@ -779,15 +800,7 @@ export class OpenAIImageAPI {
     if (!params.prompt) {
       this._reject('Prompt is required', 'validation_error');
     }
-    // The generations reference makes svg.model required inside the svg
-    // object (on edits it is optional), and the guide says to omit svg without
-    // model selection. An effort-only svg object on a generation is refused.
-    if (!this.skipValidation && params.svg && !params.svg.model) {
-      this._reject(
-        'svg on a generation needs svg.model (SVG model selection); without it, omit svg entirely',
-        'validation_error'
-      );
-    }
+    this._requireSvgModel(params);
 
     // Before validation, so a rejected request on a deprecated model still
     // names the shutdown and the replacements
@@ -814,6 +827,7 @@ export class OpenAIImageAPI {
     if (!params.prompt) {
       this._reject('Prompt is required', 'validation_error');
     }
+    this._requireSvgModel(params);
 
     const constraints = getModelConstraints(model);
     const images = Array.isArray(params.image) ? params.image : [params.image];

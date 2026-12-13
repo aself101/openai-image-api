@@ -14,7 +14,7 @@ import path from 'path';
 import { OpenAIAdminAPI } from './admin-api.js';
 import { OpenAIImageAPIError } from './errors.js';
 import { LOG_LEVELS, oneOf, optString, stringList } from './cli-options.js';
-import { logger, setLogLevel, writeToFile, validateOutputPath, getErrorMessage } from './utils.js';
+import { logger, setLogLevel, sendLogsToStderr, writeToFile, validateOutputPath, getErrorMessage } from './utils.js';
 const DAY = 86_400;
 /** Unix seconds of the UTC midnight at or before `unix` */
 export const floorToUtcDay = (unix) => Math.floor(unix / DAY) * DAY;
@@ -198,6 +198,8 @@ export async function runCostCli(argv, version) {
     // commander expects [node, script, ...args]; drop the 'cost' token
     program.parse([argv[0] ?? 'node', argv[1] ?? 'openai-img', ...argv.slice(3)]);
     const raw = program.opts();
+    // stdout is the report (table or --json); diagnostics go to stderr
+    sendLogsToStderr();
     try {
         const levelText = optString(raw.logLevel, '--log-level')?.toUpperCase();
         const logLevel = oneOf(levelText, LOG_LEVELS, '--log-level') ?? 'INFO';

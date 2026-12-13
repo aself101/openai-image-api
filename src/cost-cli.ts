@@ -16,7 +16,7 @@ import { OpenAIAdminAPI } from './admin-api.js';
 import { OpenAIImageAPIError } from './errors.js';
 import type { AssessmentRow, CostAssessment, ModelAssessment } from './cost.js';
 import { LOG_LEVELS, oneOf, optString, stringList } from './cli-options.js';
-import { logger, setLogLevel, writeToFile, validateOutputPath, getErrorMessage } from './utils.js';
+import { logger, setLogLevel, sendLogsToStderr, writeToFile, validateOutputPath, getErrorMessage } from './utils.js';
 import type { LogLevel } from './types.js';
 
 /** Parsed `cost` options */
@@ -244,6 +244,8 @@ export async function runCostCli(argv: string[], version: string): Promise<numbe
   // commander expects [node, script, ...args]; drop the 'cost' token
   program.parse([argv[0] ?? 'node', argv[1] ?? 'openai-img', ...argv.slice(3)]);
   const raw = program.opts<Record<string, unknown>>();
+  // stdout is the report (table or --json); diagnostics go to stderr
+  sendLogsToStderr();
 
   try {
     const levelText = optString(raw.logLevel, '--log-level')?.toUpperCase();

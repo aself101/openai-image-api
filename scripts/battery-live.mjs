@@ -12,7 +12,7 @@
  *
  *   generations   buffered, streamed; every catalogued model and a snapshot
  *                 id; jpeg/webp with compression, transparent background,
- *                 custom size, n > 1, complexity, gif, svg; 2.5 provisional
+ *                 custom size, n > 1, complexity, gif, svg; 2.5 refusals
  *   edits         multipart (2 images + mask, markup, svg), JSON by data URL,
  *                 JSON by Files API file_id (uploaded, then deleted), JSON by
  *                 https URL (with --image-url), streamed multipart and JSON
@@ -28,10 +28,15 @@
  * passed. The authoritative figure is `openai-img cost` the next day.
  *
  *   OPENAI_API_KEY=... npm run battery:live [-- --out <dir>] [-- --only <id,id>]
- *     [-- --budget <usd>] [-- --image-url <https url of a png>] [-- --plan]
+ *     [-- --budget <usd>] [-- --image-url <https url of a png>]
+ *     [-- --svg-model <author model id>] [-- --plan]
  *
- * --plan lists the rows and sends nothing. Exit 0 when every row met its
- * expectation; 1 on any FAIL, UNEXPECTED or ERROR row; 2 when no key is set.
+ * --plan lists the rows and sends nothing. --svg-model <id> names the SVG
+ * author model for a project with SVG model selection (the SVG rows skip
+ * without it). Verdicts: PASS; WARN (passed, with something to read, e.g.
+ * fewer partial images than requested); DECIDES (an open question answered);
+ * FAIL / UNEXPECTED / ERROR. Exit 0 unless a row is FAIL, UNEXPECTED or ERROR;
+ * 2 on a missing key or a bad argument.
  * Not shipped (scripts/ is outside `files`).
  */
 
@@ -40,28 +45,40 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { OpenAIImageAPI } from '../dist/api.js';
 import { writeFixtures } from './lib/fixtures.mjs';
 
 const args = process.argv.slice(2);
+/** Exit 2 on a bad argument: a mistyped flag must never run every billable row unguarded */
+function usage(message) {
+  console.error(`battery-live: ${message}; nothing was sent.`);
+  process.exit(2);
+}
 const argValue = (flag) => {
   const i = args.indexOf(flag);
-  return i === -1 ? undefined : args[i + 1];
+  if (i === -1) return undefined;
+  const value = args[i + 1];
+  if (value === undefined || value.startsWith('--')) usage(`${flag} needs a value`);
+  return value;
 };
 const plan = args.includes('--plan');
 const only = argValue('--only')?.split(',');
 const budget = Number(argValue('--budget') ?? 15);
+if (!Number.isFinite(budget) || budget <= 0) usage('--budget must be a positive number of US dollars');
 const imageUrl = argValue('--image-url');
+const svgModel = argValue('--svg-model');
 const outDir = argValue('--out') ?? mkdtempSync(path.join(tmpdir(), 'openai-img-battery-'));
 mkdirSync(outDir, { recursive: true });
 
 /**
- * Upper-bound rates for the running estimate, USD per token. Output: $30 per
- * million (README cost note, 2.5 and 2.6). Input: the image-input rate is not
- * recorded in this repo [VERIFY against the pricing page], so input tokens are
- * also charged at the output rate, which overstates.
+ * Rates for the running estimate, USD per token, from the pricing page
+ * (developers.openai.com/api/docs/pricing, read 2026-12-13; identical for
+ * every 2.x image model): image output $30/M, image input $8/M, text input
+ * $5/M. Usage does not split text from image input, so all input is charged
+ * at the image rate: an upper bound.
  */
-const RATE = { input: 30 / 1e6, output: 30 / 1e6 };
+const RATE = { input: 8 / 1e6, output: 30 / 1e6 };
 
 const KEY = process.env.OPENAI_API_KEY;
 if (!KEY && !plan) {
@@ -72,7 +89,8 @@ if (!KEY && !plan) {
 const { sceneFile, overlayFile, maskFile, sceneDataUrl } = writeFixtures(outDir);
 const safetyId = createHash('sha256').update('battery-live').digest('hex');
 const api = new OpenAIImageAPI({ apiKey: KEY || 'sk-plan-only', logLevel: 'WARNING', rateLimitDelay: 1500 });
-const CLI = path.join(import.meta.dirname, '..', 'dist', 'cli.js');
+// fileURLToPath, not import.meta.dirname (Node >= 20.11; engines allow 18)
+const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'cli.js');
 
 // ---------------------------------------------------------------------------
 // Checks
@@ -140,6 +158,18 @@ function account(id, usage, svgUsage) {
 
 const LOW = { quality: 'low', size: '1024x1024' };
 
+/**
+ * A warning when a stream delivered fewer partial images than requested. Not
+ * a failure: on 2026-12-13 the API sent none at any quality on 2.5 or 2.6
+ * (confirmed at the SSE wire), so a row cannot pass on a package fault here,
+ * but a count of zero must be visible rather than buried in a note.
+ */
+function partialWarnings(delivered, requested) {
+  return delivered < requested
+    ? [`${delivered} of ${requested} partial image(s) delivered (the API's choice; see README "Streaming")`]
+    : [];
+}
+
 /** Run a streaming call, counting events; returns the reassembled response */
 async function streamed(fn, params) {
   const partials = [];
@@ -156,18 +186,37 @@ async function uploadScene() {
     method: 'POST',
     headers: { Authorization: `Bearer ${KEY}` },
     body: form,
+    signal: AbortSignal.timeout(60_000),
   });
-  const body = await res.json();
-  if (!res.ok)
-    throw Object.assign(new Error(`Files API upload: ${body?.error?.message ?? res.status}`), { status: res.status });
-  return body.id;
+  const text = await res.text();
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`;
+    try {
+      message = JSON.parse(text)?.error?.message ?? message;
+    } catch {
+      // not JSON; the status says enough
+    }
+    throw Object.assign(new Error(`Files API upload: ${message}`), { status: res.status });
+  }
+  return JSON.parse(text).id;
 }
 
+/**
+ * Delete an uploaded file. Never throws: it runs in a finally, where a throw
+ * would replace the row's own result. A failure is returned so the row can
+ * report the orphaned file id.
+ */
 async function deleteFile(id) {
-  await fetch(`https://api.openai.com/v1/files/${id}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${KEY}` },
-  });
+  try {
+    const res = await fetch(`https://api.openai.com/v1/files/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${KEY}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+    return res.ok ? undefined : `file ${id} NOT deleted (HTTP ${res.status}); delete it by hand`;
+  } catch (error) {
+    return `file ${id} NOT deleted (${error?.message}); delete it by hand`;
+  }
 }
 
 /** Run the CLI; returns its exit code, output, and the files it wrote */
@@ -288,31 +337,39 @@ const rows = [
   },
   {
     id: 'gen-26-svg',
-    route: 'generateImage 2.6-flare svg (reports svg_usage)',
+    route: 'generateImage 2.6-flare svg with svg.model (reports svg_usage)',
     expect: 'ok',
     images: 1,
+    // A project with SVG model selection must send svg.model (live 400 without
+    // it, 2026-12-13); one without must omit svg. The id is the caller's.
+    skip: svgModel ? undefined : 'no --svg-model given',
     run: async () => {
       const res = await api.generateImage({
         prompt: 'a flat bakery logo',
         model: 'gpt-image-2.6-flare',
         quality: 'low',
         output_format: 'svg',
+        svg: { model: svgModel },
       });
       return { res, problems: await checkResponse('gen-26-svg', res, { model: 'gpt-image-2.6-flare', format: 'svg' }) };
     },
   },
   ...[
-    ['gen-25-complexity', { complexity: 'low' }, 'png'],
-    ['gen-25-gif', { output_format: 'gif', frame_count: 2, size: '512x512' }, 'gif'],
-    ['gen-25-svg', { output_format: 'svg' }, 'svg'],
-  ].map(([id, extra, format]) => ({
+    ['gen-25-complexity', { complexity: 'low' }],
+    ['gen-25-gif', { output_format: 'gif', frame_count: 2, size: '512x512' }],
+    ['gen-25-svg', { output_format: 'svg' }],
+  ].map(([id, extra]) => ({
     id,
-    route: `generateImage 2.5-flare provisional ${Object.keys(extra)[0]} (warning, then the API decides)`,
-    expect: 'decides',
-    images: 1,
+    route: `generateImage 2.5-flare ${Object.keys(extra)[0]}: refused client-side (the API refused it live 2026-12-13)`,
+    expect: 'ok',
+    images: 0,
     run: async () => {
-      const res = await api.generateImage({ prompt: 'a lantern', model: 'gpt-image-2.5-flare', ...LOW, ...extra });
-      return { res, problems: await checkResponse(id, res, { model: 'gpt-image-2.5-flare', format }) };
+      const err = await api
+        .generateImage({ prompt: 'a lantern', model: 'gpt-image-2.5-flare', ...LOW, ...extra })
+        .catch((e) => e);
+      const problems =
+        err?.type === 'validation_error' ? [] : [`expected a validation_error, got ${err?.type ?? 'a response'}`];
+      return { problems, note: err?.message?.split('\n').slice(-1)[0] };
     },
   })),
   {
@@ -335,7 +392,7 @@ const rows = [
         safety: true,
         format: 'webp',
       });
-      return { res, problems, note: `${partials.length} partial(s)` };
+      return { res, problems, warnings: partialWarnings(partials.length, 2) };
     },
   },
   // --- edits --------------------------------------------------------------
@@ -390,9 +447,11 @@ const rows = [
   },
   {
     id: 'edit-multipart-svg-effort',
-    route: 'generateImageEdit multipart svg with svg.reasoning.effort (undocumented svg[reasoning][effort] key)',
+    route:
+      'generateImageEdit multipart svg with svg.model + svg.reasoning.effort (undocumented svg[reasoning][effort] key)',
     expect: 'decides',
     images: 1,
+    skip: svgModel ? undefined : 'no --svg-model given',
     run: async () => {
       const res = await api.generateImageEdit({
         image: sceneFile,
@@ -400,7 +459,7 @@ const rows = [
         model: 'gpt-image-2.6-flare',
         quality: 'low',
         output_format: 'svg',
-        svg: { reasoning: { effort: 'low' } },
+        svg: { model: svgModel, reasoning: { effort: 'low' } },
       });
       return {
         res,
@@ -447,6 +506,7 @@ const rows = [
     images: 1,
     run: async () => {
       const fileId = await uploadScene();
+      let out;
       try {
         const res = await api.generateImageEdit({
           image: { file_id: fileId },
@@ -454,14 +514,17 @@ const rows = [
           model: 'gpt-image-2.6-flare',
           ...LOW,
         });
-        return {
+        out = {
           res,
           problems: await checkResponse('edit-json-file-id', res, { model: 'gpt-image-2.6-flare' }),
           note: fileId,
         };
       } finally {
-        await deleteFile(fileId);
+        const orphan = await deleteFile(fileId);
+        if (orphan) console.error(`battery-live: ${orphan}`);
+        if (orphan && out) out.warnings = [orphan];
       }
+      return out;
     },
   },
   {
@@ -497,7 +560,7 @@ const rows = [
       return {
         res,
         problems: await checkResponse('stream-edit-multipart', res, { model: 'gpt-image-2.6-flare' }),
-        note: `${partials.length} partial(s)`,
+        warnings: partialWarnings(partials.length, 1),
       };
     },
   },
@@ -518,7 +581,7 @@ const rows = [
       return {
         res,
         problems: await checkResponse('stream-edit-json', res, { model: 'gpt-image-2.6-flare' }),
-        note: `${partials.length} partial(s)`,
+        warnings: partialWarnings(partials.length, 1),
       };
     },
   },
@@ -643,7 +706,7 @@ const rows = [
       return {
         problems,
         usage: r.sidecars[0]?.response?.usage,
-        note: `${r.files.filter((f) => /_partial_/.test(f)).length} partial file(s)`,
+        warnings: partialWarnings(r.files.filter((f) => /_partial_/.test(f)).length, 1),
       };
     },
   },
@@ -747,9 +810,12 @@ for (const row of selected) {
     const out = await row.run();
     const usage = account(row.id, out.usage ?? out.res?.usage, out.res?.svg_usage);
     const problems = out.problems ?? [];
-    verdict = problems.length === 0 ? (row.expect === 'decides' ? 'DECIDES' : 'PASS') : 'FAIL';
+    const warnings = out.warnings ?? [];
+    verdict =
+      problems.length > 0 ? 'FAIL' : row.expect === 'decides' ? 'DECIDES' : warnings.length > 0 ? 'WARN' : 'PASS';
     detail = [
       problems.join('; '),
+      warnings.join('; '),
       out.note,
       out.res?.model && `model ${out.res.model}`,
       `tokens in ${usage.input_tokens} out ${usage.output_tokens}`,

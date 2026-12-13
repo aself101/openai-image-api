@@ -799,19 +799,16 @@ describe('OpenAIImageAPI', () => {
       expect(axios.post).not.toHaveBeenCalled();
     });
 
-    it('logs a warning and sends complexity, gif and svg on a 2.5 model', async () => {
-      const warn = vi.spyOn(priv(fast).logger, 'warn');
-      await fast.generateImage({ prompt: 'x', model: 'gpt-image-2.5-flare', complexity: 'low', output_format: 'gif' });
-      await fast.generateImage({ prompt: 'y', model: 'gpt-image-2.5-sunburst', output_format: 'svg' });
-      expect(axios.post).toHaveBeenCalledTimes(2);
-      expect((axios.post as Mock).mock.calls[0]?.[1]).toMatchObject({ complexity: 'low', output_format: 'gif' });
-      const messages = warn.mock.calls.map((c: unknown[]) => String(c[0]));
-      expect(messages).toContain(
-        'complexity is not documented for gpt-image-2.5-flare; sending it and letting the API decide (unconfirmed by this package)'
-      );
-      expect(
-        messages.filter((m) => /^output_format "(gif|svg)" is not documented for gpt-image-2\.5/.test(m))
-      ).toHaveLength(2);
+    it('refuses complexity, gif and svg on a 2.5 model before sending (2.5 refused all three live 2026-12-13)', async () => {
+      await expect(
+        fast.generateImage({ prompt: 'x', model: 'gpt-image-2.5-flare', complexity: 'low' })
+      ).rejects.toThrow('complexity is not accepted by gpt-image-2.5-flare');
+      for (const output_format of ['gif', 'svg'] as const) {
+        await expect(
+          fast.generateImage({ prompt: 'x', model: 'gpt-image-2.5-sunburst', output_format })
+        ).rejects.toThrow(`Invalid output_format "${output_format}" for gpt-image-2.5-sunburst`);
+      }
+      expect(axios.post).not.toHaveBeenCalled();
     });
 
     it('sends the same compacted svg in JSON and multipart, omitting an empty one', async () => {
@@ -853,17 +850,28 @@ describe('OpenAIImageAPI', () => {
       expect(result).toMatchObject({ model: 'gpt-image-2.6-flare', safety_identifier: 'hash-9' });
     });
 
-    it('refuses an svg object without svg.model on a generation, but not on an edit', async () => {
+    it('refuses an svg object without svg.model on generations and edits; an empty svg is absent (live 400 on both, 2026-12-13)', async () => {
+      const effortOnly = { reasoning: { effort: 'low' as const } };
+      await expect(fast.generateImage({ prompt: 'x', output_format: 'svg', svg: effortOnly })).rejects.toThrow(
+        'svg needs svg.model'
+      );
       await expect(
-        fast.generateImage({ prompt: 'x', output_format: 'svg', svg: { reasoning: { effort: 'low' } } })
-      ).rejects.toThrow('svg on a generation needs svg.model');
+        fast.generateImageEdit({ image: png, prompt: 'x', output_format: 'svg', svg: effortOnly })
+      ).rejects.toThrow('svg needs svg.model');
+      await expect(
+        fast.generateImageEdit({ image: { file_id: 'file-1' }, prompt: 'x', output_format: 'svg', svg: effortOnly })
+      ).rejects.toThrow('svg needs svg.model');
+      expect(axios.post).not.toHaveBeenCalled();
+      // compacts to nothing: sent without svg, on both endpoints
+      await fast.generateImage({ prompt: 'x', output_format: 'svg', svg: {} });
       await fast.generateImageEdit({
         image: png,
         prompt: 'x',
         output_format: 'svg',
-        svg: { reasoning: { effort: 'low' } },
+        svg: { reasoning: { effort: null } },
       });
-      expect(axios.post).toHaveBeenCalledTimes(1);
+      expect(axios.post).toHaveBeenCalledTimes(2);
+      expect((axios.post as Mock).mock.calls[0]?.[1]).not.toHaveProperty('svg');
     });
 
     it('accepts an http:// image_url, as the reference does not exclude it', async () => {

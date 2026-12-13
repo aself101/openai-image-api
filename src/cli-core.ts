@@ -607,17 +607,11 @@ export function buildProgram(version: string): Command {
     )
     .option('--size <size>', 'Image size: WIDTHxHEIGHT or auto (e.g. 1024x1024, 2048x1152); per frame for gif')
     .option('--quality <quality>', 'Quality: auto, low, medium, high; xhigh, max on 2.5 and 2.6')
-    .option(
-      '--complexity <level>',
-      'Planning effort: low, medium, high (2.6, default high; unconfirmed on 2.5, sent with a warning)'
-    )
+    .option('--complexity <level>', 'Planning effort: low, medium, high (2.6 only; default high)')
     .option('--n <number>', 'Number of images to generate (1-10)', parseInt)
     .option('--background <bg>', 'Background: auto, transparent, or opaque')
     .option('--moderation <level>', 'Moderation: auto or low')
-    .option(
-      '--output-format <format>',
-      'Output format: png, jpeg, webp; gif or svg on 2.6 (unconfirmed on 2.5, sent with a warning)'
-    )
+    .option('--output-format <format>', 'Output format: png, jpeg, webp; gif or svg on 2.6')
     .option('--output-compression <percent>', 'Compression 0-100 (jpeg/webp only)', parseInt)
     .option('--frame-count <n>', 'GIF frames, 2-16 (default 9)', parseInt)
     .option('--frame-duration-ms <ms>', 'GIF delay per frame, at least 20 (default 200)', parseInt)

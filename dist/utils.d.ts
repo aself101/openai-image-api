@@ -39,6 +39,16 @@ export declare function toWinstonLevel(level: string): 'debug' | 'info' | 'warn'
 /** Module-level logger shared by the CLI and utilities; level set via setLogLevel */
 export { logger };
 /**
+ * Send every log level to stderr, so stdout carries only a command's own
+ * output. Applies to the module logger now and to every logger
+ * createPackageLogger makes afterwards. `openai-img cost` calls it before
+ * building its admin client: through 3.1.0 its INFO lines ("Range snapped…",
+ * "Fetched … page(s)") reached stdout ahead of the report, so
+ * `openai-img cost --json | jq` failed (live battery, 2026-12-13). The image
+ * commands keep their 3.x streams.
+ */
+export declare function sendLogsToStderr(): void;
+/**
  * Create a winston logger in the package's format at a package LogLevel.
  * Both API clients use this so their output is uniform and the level name is
  * mapped through toWinstonLevel (the WARNING-muted-everything bug lived in

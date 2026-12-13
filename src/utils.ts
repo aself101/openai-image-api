@@ -73,6 +73,28 @@ export function toWinstonLevel(level: string): 'debug' | 'info' | 'warn' | 'erro
 /** Module-level logger shared by the CLI and utilities; level set via setLogLevel */
 export { logger };
 
+const ALL_LEVELS = ['error', 'warn', 'info', 'debug'];
+
+/** Console transport options for every package logger; see sendLogsToStderr */
+let consoleOptions: { stderrLevels?: string[] } = {};
+
+/**
+ * Send every log level to stderr, so stdout carries only a command's own
+ * output. Applies to the module logger now and to every logger
+ * createPackageLogger makes afterwards. `openai-img cost` calls it before
+ * building its admin client: through 3.1.0 its INFO lines ("Range snapped…",
+ * "Fetched … page(s)") reached stdout ahead of the report, so
+ * `openai-img cost --json | jq` failed (live battery, 2026-12-13). The image
+ * commands keep their 3.x streams.
+ */
+export function sendLogsToStderr(): void {
+  consoleOptions = { stderrLevels: ALL_LEVELS };
+  for (const transport of logger.transports.filter((t) => t instanceof winston.transports.Console)) {
+    logger.remove(transport);
+  }
+  logger.add(new winston.transports.Console(consoleOptions));
+}
+
 /**
  * Create a winston logger in the package's format at a package LogLevel.
  * Both API clients use this so their output is uniform and the level name is
@@ -88,7 +110,7 @@ export function createPackageLogger(level: string): Logger {
         ({ timestamp, level: lvl, message }) => `${String(timestamp)} - ${lvl.toUpperCase()} - ${String(message)}`
       )
     ),
-    transports: [new winston.transports.Console()],
+    transports: [new winston.transports.Console(consoleOptions)],
   });
 }
 

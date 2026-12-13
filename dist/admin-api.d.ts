@@ -121,6 +121,19 @@ export declare function preserveAmountText(raw: string): string;
 /**
  * Client for the organization usage endpoints.
  */
+/**
+ * The admin client's response transform: JSON with amounts kept exact, or the
+ * raw text when the body is not JSON. axios runs it on error responses too, so
+ * a throw here replaces the status-bearing axios error with a bare SyntaxError:
+ * through the 4.0.0 candidate a 302 or 502 with an empty or HTML body
+ * (a gateway's usual shape) reached the caller with no status, and a 5xx was
+ * never retried (ship run #3, code-auditor). The shape check after the request
+ * still refuses a non-JSON success body.
+ *
+ * @param data - The raw response body
+ * @returns The parsed body, or the input unchanged when it is not JSON text
+ */
+export declare function parseAdminBody(data: unknown): unknown;
 export declare class OpenAIAdminAPI {
     private logger;
     private adminKey;

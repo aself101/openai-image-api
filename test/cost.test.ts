@@ -31,7 +31,7 @@ import {
   type CompletionsUsageResult,
   type CostsResult,
 } from '../src/cost.js';
-import { OpenAIAdminAPI, USAGE_LIMITS, COSTS_LIMITS, preserveAmountText } from '../src/admin-api.js';
+import { OpenAIAdminAPI, USAGE_LIMITS, COSTS_LIMITS, preserveAmountText, parseAdminBody } from '../src/admin-api.js';
 import { OpenAIImageAPIError } from '../src/errors.js';
 
 vi.mock('axios');
@@ -494,6 +494,21 @@ describe('preserveAmountText', () => {
   });
 });
 
+describe('parseAdminBody', () => {
+  it('parses JSON with exact amounts and returns a non-JSON body unchanged instead of throwing', () => {
+    expect(parseAdminBody('{"amount":{"value":0.10000000000000000000000000000000001}}')).toEqual({
+      amount: { value: '0.10000000000000000000000000000000001' },
+    });
+    // a gateway redirect or error page: axios runs the transform on error
+    // responses, and a throw here would erase the HTTP status
+    expect(parseAdminBody('')).toBe('');
+    expect(parseAdminBody('<html><body>502 Bad Gateway</body></html>')).toBe(
+      '<html><body>502 Bad Gateway</body></html>'
+    );
+    expect(parseAdminBody({ already: 'parsed' })).toEqual({ already: 'parsed' });
+  });
+});
+
 describe('OpenAIAdminAPI', () => {
   let originalEnv: NodeJS.ProcessEnv;
   beforeEach(() => {
@@ -550,6 +565,7 @@ describe('OpenAIAdminAPI', () => {
     // the admin bearer is never carried across a redirect
     expect(calls[0][1].maxRedirects).toBe(0);
     // the response transformer preserves amount text
+    expect(calls[0][1].transformResponse[0]).toBe(parseAdminBody);
     const transform = calls[0][1].transformResponse[0] as (s: string) => unknown;
     expect(transform('{"a":{"value":0.10000000000000000000000000000000001}}')).toEqual({
       a: { value: '0.10000000000000000000000000000000001' },

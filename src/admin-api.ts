@@ -139,6 +139,27 @@ const RETRYABLE_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EAI
 /**
  * Client for the organization usage endpoints.
  */
+/**
+ * The admin client's response transform: JSON with amounts kept exact, or the
+ * raw text when the body is not JSON. axios runs it on error responses too, so
+ * a throw here replaces the status-bearing axios error with a bare SyntaxError:
+ * through the 4.0.0 candidate a 302 or 502 with an empty or HTML body
+ * (a gateway's usual shape) reached the caller with no status, and a 5xx was
+ * never retried (ship run #3, code-auditor). The shape check after the request
+ * still refuses a non-JSON success body.
+ *
+ * @param data - The raw response body
+ * @returns The parsed body, or the input unchanged when it is not JSON text
+ */
+export function parseAdminBody(data: unknown): unknown {
+  if (typeof data !== 'string') return data;
+  try {
+    return JSON.parse(preserveAmountText(data)) as unknown;
+  } catch {
+    return data;
+  }
+}
+
 export class OpenAIAdminAPI {
   private logger: Logger;
   private adminKey: string;
@@ -231,9 +252,7 @@ export class OpenAIAdminAPI {
           // never follow a redirect with the admin bearer attached (see api.ts MAX_REDIRECTS)
           maxRedirects: 0,
           // keep amount.value exact; see preserveAmountText
-          transformResponse: [
-            (data: unknown) => (typeof data === 'string' ? (JSON.parse(preserveAmountText(data)) as unknown) : data),
-          ],
+          transformResponse: [parseAdminBody],
         });
         const body = response.data;
         if (

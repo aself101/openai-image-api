@@ -14,32 +14,41 @@ heading at release time.
 
 GPT Image 2.6 (OpenAI changelog 2026-11-04) and the 1.x shutdowns. Breaking; see
 README "Migrating from 3.x". Every claim below was checked against OpenAI's
-reference, guide, changelog and deprecations page on 2026-12-12. The live API was
-**not** probed for this entry; `npm run probe:live` is the check, and the items
-it settles are marked [VERIFY live] in `src/config.ts`.
+reference, guide, changelog and deprecations page on 2026-12-12, then against the
+live API on 2026-12-13 with `npm run battery:live` (every route, validation on;
+24 PASS, 4 WARN for undelivered partial images, 1 DECIDES, 1 SKIPPED). Where the
+live API contradicted the docs reading, the entry below says so. Items the
+battery did not reach keep their [VERIFY live] marker in `src/config.ts`.
 
 ### Added
 
 - **`gpt-image-2.6-sunburst` and `gpt-image-2.6-flare`.** Constraints follow the
   guide where it and the reference disagree: the reference lists flexible sizes
   and `xhigh`/`max` quality for gpt-image-2 and 2.5 only, the guide extends both
-  to "Sunburst and Flare in GPT-Image-2.6". Both are accepted on 2.6; if the API
-  refuses them, its 400 comes back.
-- **`complexity`** (`low|medium|high`) on generations and edits for 2.6 (the
+  to "Sunburst and Flare in GPT-Image-2.6". Both are accepted on 2.6, and the
+  live API agrees (custom sizes on both 2.6 models, `xhigh` and `max`;
+  2026-12-13).
+- **`complexity`** (`low|medium|high`) on generations and edits, 2.6 only (the
   guide and changelog introduce it with 2.6; the reference does not scope it).
-  On the 2.5 models it is sent with a warning (see `provisional` below);
-  gpt-image-2 gets a named rejection. The API defaults to `high` on 2.6.
-- **Animated GIF output** (`output_format: 'gif'`, 2.6; a warning on 2.5) with `frame_count`
+  Other models get a named rejection: the live API refuses it on
+  gpt-image-2.5-flare ("Complexity 'low' is not supported for this image
+  model", 2026-12-13). The API defaults to `high` on 2.6.
+- **Animated GIF output** (`output_format: 'gif'`, 2.6 only; 2.5 refused live) with `frame_count`
   (2–16) and `frame_duration_ms` (≥ 20). `size` is per frame — `auto` or a
   multiple-of-16 `WIDTHxHEIGHT` — so the still-image pixel floor no longer
   applies to it. Refused with streaming, `partial_images`, a mask, or
   `output_compression`. The guide caps the frame delay at 2000 ms, the
-  reference publishes only the minimum; only the minimum is enforced.
-- **SVG output** (`output_format: 'svg'`, 2.6; a warning on 2.5) with the optional `svg` object
-  (`model`, `reasoning.effort` `none`…`max`). Refused with `n` ≠ 1, streaming,
-  `partial_images` or `output_compression`; `svg` without svg output is refused.
-  Multipart edits send `svg[model]` (the guide's spelling) and
-  `svg[reasoning][effort]` (same convention, not documented).
+  reference publishes only the minimum; only the minimum is enforced (the live
+  API accepted 2500 ms, 2026-12-13).
+- **SVG output** (`output_format: 'svg'`, 2.6 only; 2.5 refused live) with the `svg` object
+  (`model`, `reasoning.effort` `none`…`max`). With SVG model selection the
+  live API requires `svg.model` on generations and edits ("SVG generation
+  requires 'svg.model'"); without it, `svg` is omitted. An `svg` with content
+  but no `model` is refused on both endpoints; an empty one is absent. Refused
+  with `n` ≠ 1, streaming, `partial_images` or `output_compression`; `svg`
+  without svg output is refused. Multipart edits send `svg[model]` (the
+  guide's spelling) and `svg[reasoning][effort]` (same convention, not
+  documented; accepted live 2026-12-13 with `svg.model: 'gpt-6.2-sol'`).
 - **Markup-guided edits:** `markup` on edits for the 2.5 and 2.6 models, as a
   local PNG (uploaded as its own part; a JPEG/WebP file is refused before
   upload) or a reference. Refused with `mask` and on gpt-image-2.
@@ -57,15 +66,6 @@ it settles are marked [VERIFY live] in `src/config.ts`.
   three also written to the CLI's metadata sidecar. New types
   `ImageComplexity`, `SvgOptions`, `SvgReasoningEffort`, `ImageReference`,
   `EditImageInput`, `GifConstraint`.
-- **Provisional parameters and `ValidationResult.warnings`.** A value the docs
-  introduce with a newer generation without ruling it out for an older one is
-  sent with a warning instead of refused: on the 2.5 models, `complexity` and
-  GIF/SVG output (the GIF frame rules still apply). The constraint table
-  records them in `ImageModelConstraints.provisional`
-  (`ProvisionalConstraints`); `validateModelParams` returns them in a new,
-  always-present `warnings` array, and the API class logs each one. Refusing
-  them would tighten a constraint OpenAI does not publish, which
-  `src/config.ts` rules out; `npm run probe:live` settles each one.
 - `DEFAULT_EDIT_MODEL`, `validateGifFrameSize`, `SVG_REASONING_EFFORTS`,
   `SAFETY_IDENTIFIER_MAX_LENGTH` from `openai-image-api/config`.
 - CLI: `--sunburst-25`, `--flare-25`, `--complexity`, `--frame-count`,
@@ -77,8 +77,10 @@ it settles are marked [VERIFY live] in `src/config.ts`.
 - `npm run battery:live` (`scripts/battery-live.mjs`, not shipped): every route
   end to end against the live API with validation on and parameters set,
   checking image counts, echoed fields and saved-file formats; `--plan`,
-  `--budget`, `--only`, `--image-url`. The probe's PNG fixtures moved to
-  `scripts/lib/fixtures.mjs` so both scripts share them.
+  `--budget`, `--only`, `--image-url`, `--svg-model`. A bad argument exits 2
+  before anything is sent; fewer partial images than requested is a `WARN`.
+  The probe's PNG fixtures moved to `scripts/lib/fixtures.mjs` so both scripts
+  share them.
 - `npm run check:reference` also compares the `output_format` and `complexity`
   enums and the `safety_identifier` limit, and checks that each deprecation row
   names the replacements we tell users to migrate to (`--control` proves the
@@ -89,6 +91,11 @@ it settles are marked [VERIFY live] in `src/config.ts`.
 - **Default generation model** `gpt-image-2.5-flare` → `gpt-image-2.6-flare`.
   **Default edit model** → `gpt-image-2.6-sunburst`, the edits endpoint's own
   documented default; through 3.x edits used the generation default.
+  **Cost:** per-token prices are the same on every 2.x model, but token use is
+  not. Live, 2026-12-13, 1024×1024: an edit with no model or quality used 962
+  output tokens on 2.6-sunburst against 229 on 2.5-flare (same input, same
+  counts on two runs); a `low` generation used 824 on 2.6-flare against 196 on
+  2.5-flare. Pin `model` to keep 3.x costs (README "Migrating from 3.x").
 - `--sunburst` / `--flare` and `MODELS.sunburst` / `MODELS.flare` resolve to
   the 2.6 models; the 2.5 models are `--sunburst-25` / `--flare-25` and
   `MODELS['sunburst-2.5']` / `MODELS['flare-2.5']`.
@@ -108,8 +115,6 @@ it settles are marked [VERIFY live] in `src/config.ts`.
   `ImageResponse.output_format` and the stream events' `output_format`; they
   appear only when requested. `ImageModelConstraints` gains `supportsMarkup`
   (required), `complexity` and `gif`. Exhaustive `switch`es need the new cases.
-- `ValidationResult` gains a required `warnings: string[]`. Code that builds a
-  `ValidationResult` itself needs the field; code that reads one does not.
 - The CLI's default output directory follows the default model
   (`datasets/openai/gpt-image-2.6-flare`, `…-2.6-sunburst` for `--edit`), so
   runs without `--output-dir` stop writing into the 2.5 folders.
@@ -148,6 +153,17 @@ it settles are marked [VERIFY live] in `src/config.ts`.
 
 ### Fixed
 
+- `openai-img cost` wrote its log lines ("Range snapped…", "Fetched … page(s)")
+  to stdout ahead of the report, so `openai-img cost --json | jq` failed (since
+  3.1.0; found by the live battery). Every log level of the cost subcommand,
+  its admin client included, now goes to stderr; stdout is the table or the
+  JSON. The image commands keep their 3.x streams.
+- The admin client's response transform parsed every body as JSON, and axios
+  runs it on error responses too: a 3xx or 5xx with an empty or HTML body (a
+  gateway's usual shape) reached the caller as a bare `SyntaxError` with no
+  status, and a 5xx was never retried. A non-JSON body now passes through, so
+  the error carries its status (`API error (502): …`) and 5xx is retried. This
+  predates 4.0.0; `maxRedirects: 0` made the 3xx case reachable.
 - `output_compression: null` (or `NaN`, `Infinity`, a string) passed validation,
   because `null < 0` and `null > 100` are both false. A multipart edit then
   failed with a raw `TypeError` from `null.toString()`, and a generation sent

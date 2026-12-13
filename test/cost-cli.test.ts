@@ -247,13 +247,30 @@ describe('runCostCli', () => {
       })
     );
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    // winston's Console transport writes to console._stdout / console._stderr
+    // (falling back to console.log / console.error), not through the
+    // console.log spy above; through 3.1.0 its INFO lines landed on stdout
+    // ahead of the JSON, and that spy could not see them
+    const toStdout: string[] = [];
+    const toStderr: string[] = [];
+    const streams = console as unknown as { _stdout?: NodeJS.WriteStream; _stderr?: NodeJS.WriteStream };
+    if (streams._stdout) {
+      vi.spyOn(streams._stdout, 'write').mockImplementation((chunk) => (toStdout.push(String(chunk)), true));
+    }
+    if (streams._stderr) {
+      vi.spyOn(streams._stderr, 'write').mockImplementation((chunk) => (toStderr.push(String(chunk)), true));
+    }
+    vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => void toStderr.push(a.join(' ')));
     const out = './test-cost-out/assessment.json';
     const code = await runCostCli(
       argv('--start', '2024-11-01', '--end', '2024-11-02', '--json', '--output', out),
       '3.1.0'
     );
     expect(code).toBe(0);
-    const printed = JSON.parse(String(log.mock.calls[0]?.[0])) as { rows: Array<{ attribution_level: string }> };
+    const viaLog = log.mock.calls.map((c: unknown[]) => String(c[0])).filter((t) => / - [A-Z]+ - /.test(t));
+    expect([...toStdout, ...viaLog].join('')).not.toMatch(/ - (INFO|WARN|DEBUG|ERROR) - /);
+    expect(toStderr.join('')).toMatch(/ - INFO - Fetched 1 completions, 1 images and 1 costs page\(s\)/);
+    const printed = JSON.parse(String(log.mock.calls.at(-1)?.[0])) as { rows: Array<{ attribution_level: string }> };
     expect(printed.rows[0]?.attribution_level).toBe('image_line_item_reconciliation');
     const fs = await import('fs/promises');
     const written = JSON.parse(await fs.readFile(out, 'utf8')) as { classifier_version: string };

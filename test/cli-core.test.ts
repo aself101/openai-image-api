@@ -304,8 +304,26 @@ describe('cli-core', () => {
             new RegExp(`no ${format} image data \\(no b64_json\\), so nothing was saved.*_metadata\\.json`)
           );
         }
+        // no requested format: the response's own output_format decides
+        vi.spyOn(api, 'generateImage').mockResolvedValue({
+          created: 1,
+          data: [{ url: 'https://example.com/out.svg' }],
+          output_format: 'svg',
+        } as never);
+        await expect(
+          runRequest({
+            api,
+            model: 'gpt-image-2.6-flare',
+            prompt: 'an svg',
+            outputDir: dir,
+            stream: false,
+            outputFormat: undefined,
+            operation: 'generate',
+            params: { prompt: 'an svg' },
+          })
+        ).rejects.toThrow(/no svg image data/);
         const sidecars = (await fs.readdir(dir)).filter((f) => f.endsWith('_metadata.json'));
-        expect(sidecars).toHaveLength(2);
+        expect(sidecars).toHaveLength(3);
         // a png request that saved nothing keeps the 3.x behaviour (scope of tracker 31517396)
         await expect(
           runRequest({
