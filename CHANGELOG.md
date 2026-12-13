@@ -12,6 +12,11 @@ heading at release time.
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-13
+
+Two fixes and one additive field. No change to request payloads or the
+validator tables.
+
 ### Fixed
 
 - **Numeric constructor options and admin `limit` are checked for finiteness.**
@@ -557,7 +562,8 @@ Co-Authored-By: Claude <noreply@anthropic.com>
 - Organization verification requirements for GPT Image 1
 
 [1.0.0]: https://github.com/aself101/openai-image-api/releases/tag/v1.0.0
-[Unreleased]: https://github.com/aself101/openai-image-api/compare/v4.0.0...HEAD
+[Unreleased]: https://github.com/aself101/openai-image-api/compare/v4.0.1...HEAD
+[4.0.1]: https://github.com/aself101/openai-image-api/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/aself101/openai-image-api/compare/v3.1.0...v4.0.0
 [3.1.0]: https://github.com/aself101/openai-image-api/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/aself101/openai-image-api/compare/v2.1.1...v3.0.0
