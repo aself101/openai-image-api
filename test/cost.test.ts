@@ -547,6 +547,8 @@ describe('OpenAIAdminAPI', () => {
     expect(calls[1][1].params.page).toBe('cur1');
     expect(calls[0][1].headers.Authorization).toBe('Bearer sk-admin-test');
     expect(calls[0][1].paramsSerializer).toEqual({ indexes: null });
+    // the admin bearer is never carried across a redirect
+    expect(calls[0][1].maxRedirects).toBe(0);
     // the response transformer preserves amount text
     const transform = calls[0][1].transformResponse[0] as (s: string) => unknown;
     expect(transform('{"a":{"value":0.10000000000000000000000000000000001}}')).toEqual({

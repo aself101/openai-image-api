@@ -123,6 +123,8 @@ export class OpenAIAdminAPI {
                     paramsSerializer: { indexes: null },
                     timeout: this.requestTimeout,
                     maxContentLength: 64 * 1024 * 1024,
+                    // never follow a redirect with the admin bearer attached (see api.ts MAX_REDIRECTS)
+                    maxRedirects: 0,
                     // keep amount.value exact; see preserveAmountText
                     transformResponse: [
                         (data) => (typeof data === 'string' ? JSON.parse(preserveAmountText(data)) : data),

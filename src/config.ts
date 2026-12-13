@@ -41,6 +41,7 @@ import type {
   EditImageParams,
   StreamParams,
   FlexibleSizeConstraint,
+  ProvisionalConstraints,
 } from './types.js';
 
 let envLoaded = false;
@@ -177,9 +178,9 @@ const EXTENDED_QUALITY: ImageModelConstraints['quality'] = ['auto', 'low', 'medi
  * support xhigh and max". The guide is followed.
  * [VERIFY live: quality xhigh on each 2.6 model — scripts/probe-live.mjs]
  *
- * `complexity` is scoped to 2.6: the guide and changelog introduce it with
- * 2.6, and the reference does not say which models accept it.
- * [VERIFY live: complexity on a 2.5 model — scripts/probe-live.mjs]
+ * `complexity` belongs to 2.6: the guide and changelog introduce it with
+ * 2.6, and the reference does not say which models accept it. On the 2.5
+ * models it is provisional (see PROVISIONAL_26_ON_25).
  */
 const GPT_IMAGE_26: ImageModelConstraints = {
   ...GPT_IMAGE_BASE,
@@ -193,6 +194,23 @@ const GPT_IMAGE_26: ImageModelConstraints = {
   // Rejected by gpt-image-2 (documented) and both 2.5 models (live 400,
   // 2026-09-20); assumed for their successors.
   inputFidelity: undefined,
+};
+
+/**
+ * 2.6 parameters the docs introduce with 2.6 but never rule out for the 2.5
+ * models: `complexity` (the reference does not scope it) and GIF/SVG output
+ * (the guide and changelog announce them with 2.6; neither says 2.5 refuses
+ * them). Refusing them would tighten a constraint the API does not publish,
+ * which the header of this file forbids, so on 2.5 they are sent with a
+ * warning and the API answers. Through the 4.0.0 candidate they were hard
+ * rejections (tracker 0ae1f817).
+ * [VERIFY live: complexity, gif and svg on a 2.5 model — scripts/probe-live.mjs.
+ * When the probe settles a value, move it into the table or drop it here.]
+ */
+const PROVISIONAL_26_ON_25: ProvisionalConstraints = {
+  complexity: GPT_IMAGE_26.complexity,
+  outputFormats: ['gif', 'svg'],
+  gif: GPT_IMAGE_26.gif,
 };
 
 /**
@@ -217,6 +235,7 @@ export const MODEL_CONSTRAINTS: ImageModelConstraintsMap = {
     // GPT-Image-2.5 and GPT-Image-2.6 models"; the reference says "Supports
     // GPT Image 2.5".
     supportsMarkup: true,
+    provisional: PROVISIONAL_26_ON_25,
   },
   'gpt-image-2.5-flare': {
     ...GPT_IMAGE_BASE,
@@ -225,6 +244,7 @@ export const MODEL_CONSTRAINTS: ImageModelConstraintsMap = {
     quality: EXTENDED_QUALITY,
     inputFidelity: undefined, // as Sunburst; live-verified 2026-09-20
     supportsMarkup: true, // as Sunburst
+    provisional: PROVISIONAL_26_ON_25,
   },
   'gpt-image-2': {
     ...GPT_IMAGE_BASE,
@@ -484,12 +504,16 @@ export function validateModelParams(
   options: { streaming?: boolean } = {}
 ): ValidationResult {
   const errors: string[] = [];
+  const warnings: string[] = [];
   const constraints = getModelConstraints(model);
 
   if (!constraints) {
     errors.push(unknownModelMessage(model));
-    return { valid: false, errors };
+    return { valid: false, errors, warnings };
   }
+  const provisional = constraints.provisional;
+  const unconfirmed = (what: string): string =>
+    `${what} is not documented for ${model}; sending it and letting the API decide (unconfirmed by this package)`;
 
   // Validate prompt length
   if (params.prompt && params.prompt.length > constraints.promptMaxLength) {
@@ -532,9 +556,13 @@ export function validateModelParams(
 
   // Validate output format
   if (params.output_format && !constraints.outputFormats.includes(params.output_format)) {
-    errors.push(
-      `Invalid output_format "${params.output_format}" for ${model}. Valid formats: ${constraints.outputFormats.join(', ')}`
-    );
+    if (provisional?.outputFormats?.includes(params.output_format)) {
+      warnings.push(unconfirmed(`output_format "${params.output_format}"`));
+    } else {
+      errors.push(
+        `Invalid output_format "${params.output_format}" for ${model}. Valid formats: ${constraints.outputFormats.join(', ')}`
+      );
+    }
   }
 
   // "When using transparent, set the output format to png or webp" (reference).
@@ -543,11 +571,15 @@ export function validateModelParams(
     errors.push('background "transparent" requires output_format "png" or "webp"');
   }
 
-  // Validate output compression
+  // Validate output compression. The reference gives a 0-100 range and no
+  // integer rule, so a fractional value passes; null, NaN, Infinity and
+  // non-numbers do not (null < 0 and null > 100 are both false, so through the
+  // 4.0.0 candidate null passed and crashed the multipart builder).
   if (params.output_compression !== undefined) {
     const { min, max } = constraints.outputCompression;
-    if (params.output_compression < min || params.output_compression > max) {
-      errors.push(`output_compression must be between ${min} and ${max}`);
+    const value: unknown = params.output_compression;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+      errors.push(`output_compression must be a number between ${min} and ${max}`);
     }
     // The reference scopes this parameter to webp/jpeg, and GIF and SVG output
     // refuse it by name. png is the default, so an unspecified format with
@@ -559,18 +591,22 @@ export function validateModelParams(
 
   // Validate complexity
   if (params.complexity !== undefined) {
-    const allowed: ImageComplexity[] | undefined = constraints.complexity;
+    const allowed: ImageComplexity[] | undefined = constraints.complexity ?? provisional?.complexity;
     if (!allowed) {
       errors.push(`complexity is not accepted by ${model}; it is a GPT-Image-2.6 parameter`);
     } else if (!allowed.includes(params.complexity)) {
-      errors.push(`Invalid complexity "${params.complexity}" for ${model}. Valid options: ${allowed.join(', ')}`);
+      errors.push(
+        `Invalid complexity "${String(params.complexity)}" for ${model}. Valid options: ${allowed.join(', ')}`
+      );
+    } else if (!constraints.complexity) {
+      warnings.push(unconfirmed('complexity'));
     }
   }
 
   // GIF output: frame fields only with gif; gif refuses masks and partial
   // images (streaming itself is refused by the API class, which knows the mode)
   if (format === 'gif') {
-    const gif = constraints.gif;
+    const gif = constraints.gif ?? provisional?.gif;
     if (gif && params.frame_count !== undefined) {
       const { min, max } = gif.frameCount;
       if (!intInRange(params.frame_count, min, max)) {
@@ -667,5 +703,6 @@ export function validateModelParams(
   return {
     valid: errors.length === 0,
     errors,
+    warnings,
   };
 }

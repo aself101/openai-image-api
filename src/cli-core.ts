@@ -347,25 +347,56 @@ export function resolveModel(options: CLIOptions): ImageModel {
 }
 
 /**
- * A copy of request parameters fit to log or persist: every `data:` URL in an
- * edit input is replaced by its media type and length. A data URL can be 20 MB
- * of base64 per input; through 3.x parameters held only paths.
+ * One edit-input URL as it may be logged or persisted. A `data:` URL is
+ * replaced by its media type and length (it can be 20 MB of base64). An
+ * http(s) URL keeps its origin and path and loses its credentials, query and
+ * fragment, where presigned URLs carry their signatures. Anything else is not
+ * logged at all. Leading whitespace is ignored, so `" data:..."` is still a
+ * data URL here.
+ */
+function redactUrl(raw: string): string {
+  const url = raw.trim();
+  if (/^data:/i.test(url)) {
+    const mediaType = /^data:([^;,]*)/i.exec(url)?.[1] || 'unknown';
+    return `data:${mediaType} (${url.length.toLocaleString()} chars, not logged)`;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return `(unparseable URL, ${url.length.toLocaleString()} chars, not logged)`;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return `(${parsed.protocol} URL, not logged)`;
+  }
+  const removed = [
+    parsed.username || parsed.password ? 'credentials' : '',
+    parsed.search ? 'query' : '',
+    parsed.hash ? 'fragment' : '',
+  ].filter(Boolean);
+  const kept = `${parsed.origin}${parsed.pathname}`;
+  return removed.length > 0 ? `${kept} (${removed.join(', ')} removed)` : kept;
+}
+
+/**
+ * A copy of request parameters fit to log or persist: every `image_url` in an
+ * edit input goes through redactUrl. Through 3.x parameters held only paths;
+ * the 4.0.0 candidate summarised `data:` URLs but wrote presigned https URLs
+ * in full to the dry-run log and the metadata sidecar (tracker 83235785).
  *
  * @param params - Request parameters as sent
- * @returns The same parameters with data URLs summarised
+ * @returns The same parameters with input URLs redacted; the input is not modified
  */
-export function redactDataUrls<T extends object>(params: T): T {
-  const summarise = (input: unknown): unknown => {
+export function redactInputUrls<T extends object>(params: T): T {
+  const redact = (input: unknown): unknown => {
     const url = (input as { image_url?: unknown } | null)?.image_url;
-    if (typeof url !== 'string' || !url.toLowerCase().startsWith('data:')) return input;
-    const mediaType = /^data:([^;,]*)/i.exec(url)?.[1] || 'unknown';
-    return { image_url: `data:${mediaType} (${url.length.toLocaleString()} chars, not logged)` };
+    return typeof url === 'string' ? { image_url: redactUrl(url) } : input;
   };
   const out: Record<string, unknown> = { ...(params as Record<string, unknown>) };
   for (const key of ['image', 'mask', 'markup']) {
     const value = out[key];
     if (value === undefined) continue;
-    out[key] = Array.isArray(value) ? value.map(summarise) : summarise(value);
+    out[key] = Array.isArray(value) ? value.map(redact) : redact(value);
   }
   return out as T;
 }
@@ -384,7 +415,7 @@ export async function dryRun(job: RequestJob, validate: boolean): Promise<void> 
       ? 'Dry run - request validated successfully:'
       : 'Dry run - constraint check skipped (--no-validate); inputs verified; parameters as they would be sent:'
   );
-  logger.info(JSON.stringify(redactDataUrls(job.params), null, 2));
+  logger.info(JSON.stringify(redactInputUrls(job.params), null, 2));
 }
 
 /**
@@ -411,7 +442,7 @@ export async function persistResult(
       model,
       operation,
       timestamp: new Date().toISOString(),
-      parameters: redactDataUrls(parameters),
+      parameters: redactInputUrls(parameters),
       response: {
         created: response.created,
         images: savedPaths,
@@ -499,6 +530,17 @@ export async function runRequest(job: RequestJob): Promise<void> {
       partialPaths
     );
 
+    // GIF and SVG payloads are assumed to arrive in b64_json from the docs
+    // alone. If they arrive elsewhere, saveImages skips every entry; a billed
+    // request that saved nothing is a failure, not "Generated 0 image(s)"
+    // (tracker 31517396). The sidecar is already written, so the usage is kept.
+    const format = outputFormat ?? response.output_format;
+    if (savedPaths.length === 0 && (format === 'gif' || format === 'svg')) {
+      throw new Error(
+        `The API returned no ${format} image data (no b64_json), so nothing was saved; the request may still be billed. Response metadata: ${metadataPath}`
+      );
+    }
+
     logger.info(`\n✓ Success! Generated ${savedPaths.length} ${operation === 'edit' ? 'edited ' : ''}image(s):`);
     savedPaths.forEach((p: string) => logger.info(`  - ${p}`));
     logger.info(`  - ${metadataPath}`);
@@ -565,11 +607,17 @@ export function buildProgram(version: string): Command {
     )
     .option('--size <size>', 'Image size: WIDTHxHEIGHT or auto (e.g. 1024x1024, 2048x1152); per frame for gif')
     .option('--quality <quality>', 'Quality: auto, low, medium, high; xhigh, max on 2.5 and 2.6')
-    .option('--complexity <level>', 'Planning effort: low, medium, high (2.6; default high)')
+    .option(
+      '--complexity <level>',
+      'Planning effort: low, medium, high (2.6, default high; unconfirmed on 2.5, sent with a warning)'
+    )
     .option('--n <number>', 'Number of images to generate (1-10)', parseInt)
     .option('--background <bg>', 'Background: auto, transparent, or opaque')
     .option('--moderation <level>', 'Moderation: auto or low')
-    .option('--output-format <format>', 'Output format: png, jpeg, webp; gif or svg on 2.6')
+    .option(
+      '--output-format <format>',
+      'Output format: png, jpeg, webp; gif or svg on 2.6 (unconfirmed on 2.5, sent with a warning)'
+    )
     .option('--output-compression <percent>', 'Compression 0-100 (jpeg/webp only)', parseInt)
     .option('--frame-count <n>', 'GIF frames, 2-16 (default 9)', parseInt)
     .option('--frame-duration-ms <ms>', 'GIF delay per frame, at least 20 (default 200)', parseInt)

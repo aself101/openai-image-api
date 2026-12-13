@@ -9,7 +9,7 @@ A Node.js wrapper for the [OpenAI Image API](https://developers.openai.com/api/r
 
 This service follows the data-collection architecture pattern with organized data storage, logging, parameter validation, and CLI orchestration. Written in **TypeScript** with full type definitions included. Requires **Node.js 18 or newer**.
 
-> **Upgrading from 3.x?** 4.0.0 defaults to GPT Image 2.6, drops the shut-down gpt-image-1.x models, and renames one public field. See [Migrating from 3.x](#migrating-from-3x). From 2.x, also read [Migrating from 2.x](#migrating-from-2x).
+> **Upgrading from 3.x?** 4.0.0 defaults to GPT Image 2.6, drops the shut-down gpt-image-1.x models, and deprecates one public field (`ModelDeprecation.replacement`, kept until 5.0.0; read `replacements`). See [Migrating from 3.x](#migrating-from-3x). From 2.x, also read [Migrating from 2.x](#migrating-from-2x).
 
 ## Quick Start
 
@@ -38,9 +38,13 @@ openai-img --prompt "a flat bakery logo" --output-format svg
 ### Programmatic Usage
 
 ```typescript
+import { createHash } from 'node:crypto';
 import { OpenAIImageAPI } from 'openai-image-api';
 
 const api = new OpenAIImageAPI();
+
+// A stable id for your end user, hashed so OpenAI never sees the raw value
+const hashedUserId = createHash('sha256').update('user-1234').digest('hex');
 
 // Buffered generation
 const result = await api.generateImage({
@@ -118,11 +122,13 @@ The Responses API `image_generation` _tool_ (multi-turn conversational editing) 
 
 **Common parameters (all models):** `n` 1–10 · `background` `auto|transparent|opaque` (`transparent` needs `png` or `webp`) · `output_compression` 0–100 (jpeg/webp only) · `moderation` `auto|low` · `safety_identifier` up to 128 characters · prompt up to 32,000 characters · up to 16 input images per edit.
 
-**`complexity`** (`low|medium|high`, 2.6 only, default `high`) sets how much the model plans before rendering, independently of `quality`. Lower suits focused edits; higher helps dense text and complex layouts, and can add latency and unwanted changes. No separate fee.
+**`complexity`** (`low|medium|high`, 2.6, default `high`; sent with a warning on 2.5 — see below) sets how much the model plans before rendering, independently of `quality`. Lower suits focused edits; higher helps dense text and complex layouts, and can add latency and unwanted changes. No separate fee.
 
-**Animated GIF** (`output_format: 'gif'`, 2.6 only, needs OpenAI's GIF preview access): `frame_count` 2–16 (default 9), `frame_duration_ms` at least 20 (default 200, rounded to 10 ms). `size` is per frame: `auto` or any multiple-of-16 `WIDTHxHEIGHT`; the model's GIF pixel budget (frames × frame size × `n`) is enforced by the API, not here. No streaming, partial images, mask, or `output_compression`. The guide's table caps `frame_duration_ms` at 2000 while the reference publishes only the minimum; the package enforces the minimum.
+**Animated GIF** (`output_format: 'gif'`, 2.6; a warning on 2.5; needs OpenAI's GIF preview access): `frame_count` 2–16 (default 9), `frame_duration_ms` at least 20 (default 200, rounded to 10 ms). `size` is per frame: `auto` or any multiple-of-16 `WIDTHxHEIGHT`; the model's GIF pixel budget (frames × frame size × `n`) is enforced by the API, not here. No streaming, partial images, mask, or `output_compression`. The guide's table caps `frame_duration_ms` at 2000 while the reference publishes only the minimum; the package enforces the minimum.
 
-**SVG** (`output_format: 'svg'`, 2.6 only, needs project access): `n` must be 1; no streaming, partial images, or `output_compression`. The API renders a reference image (its `quality` and `complexity` apply) and an author model traces it. Pass `svg: { model }` only if your project has SVG model selection, and otherwise omit `svg` entirely — on generations the reference makes `svg.model` required inside the object, so an effort-only `svg` is refused there (edits allow it); `svg.reasoning.effort` is `none` through `max`. The response carries a separate `svg_usage`. `b64_json` decodes to UTF-8 XML; `saveImages()` writes it as `.svg`.
+**SVG** (`output_format: 'svg'`, 2.6; a warning on 2.5; needs project access): `n` must be 1; no streaming, partial images, or `output_compression`. The API renders a reference image (its `quality` and `complexity` apply) and an author model traces it. Pass `svg: { model }` only if your project has SVG model selection, and otherwise omit `svg` entirely — on generations the reference makes `svg.model` required inside the object, so an effort-only `svg` is refused there (edits allow it); `svg.reasoning.effort` is `none` through `max`. The response carries a separate `svg_usage`. `b64_json` decodes to UTF-8 XML; `saveImages()` writes it as `.svg`.
+
+**Unconfirmed on 2.5: `complexity`, GIF and SVG.** OpenAI introduces these with 2.6 and never says the 2.5 models refuse them, so this package does not refuse them either: it sends them and logs a warning ("… is not documented for gpt-image-2.5-flare; sending it and letting the API decide"). `validateModelParams()` returns the same text in `warnings`; `valid` stays true. If the API refuses, its 400 comes back. The table records these values in `ImageModelConstraints.provisional`; once a live probe settles one, it moves into the table (accepted) or out (refused). gpt-image-2 still refuses all three client-side.
 
 **Markup-guided edits** (2.5 and 2.6): `markup` is a transparent PNG annotation layer, the same width and height as the first input image, marking where the change goes; describe the change in `prompt`. It applies to the first image; further images are references. Not combinable with `mask`. The guide caps the first input image and the markup layer at 16,777,216 pixels each and the markup file at 50 MB; the package does not check the pixel cap (it would mean decoding the image), so an oversized layer comes back as the API's 400. A local markup file that is not a PNG is refused before upload.
 
@@ -359,7 +365,7 @@ openai-img --stream --partial-images 2 --prompt "a cat"
 | `--markup <input>`           | Markup layer for `--edit` (same forms; 2.5/2.6; not with `--mask`)                               |
 | `--size <size>`              | `WIDTHxHEIGHT` or `auto` (per frame for gif)                                                     |
 | `--quality <q>`              | `auto`, `low`, `medium`, `high`; `xhigh`, `max` on 2.5 and 2.6                                   |
-| `--complexity <level>`       | `low`, `medium`, `high` — 2.6 only (default `high`)                                              |
+| `--complexity <level>`       | `low`, `medium`, `high` — 2.6 (default `high`); a warning on 2.5                                 |
 | `--n <number>`               | Images per request, 1–10                                                                         |
 | `--background <bg>`          | `auto`, `transparent`, `opaque`                                                                  |
 | `--output-format <f>`        | `png`, `jpeg`, `webp`; `gif`, `svg` on 2.6                                                       |
@@ -416,7 +422,7 @@ const result = await api.generateImage({
   model: 'gpt-image-2.6-flare', // default
   size: '1536x1024',
   quality: 'high',
-  complexity: 'medium', // 2.6 only; default high
+  complexity: 'medium', // 2.6; default high (a warning on 2.5)
   n: 1,
   background: 'auto',
   output_format: 'png', // or jpeg, webp; gif or svg on 2.6
@@ -827,6 +833,8 @@ Both need access OpenAI grants separately from the model: GIF is in preview per 
 | `ModelDeprecation.replacements: ImageModelFamily[]` added; `replacement` deprecated (its first element; removed in 5.0.0)                                | OpenAI names two replacements for gpt-image-2           | Read `replacements`                                                              |
 | `EditImageParams.image` / `mask` widen to `EditImageInput` (path or reference)                                                                           | Edits by `file_id` / `image_url`                        | Code that reads these fields back must handle the object form                    |
 | `ImageOutputFormat` gains `gif`, `svg`; `ImageModelConstraints` gains `supportsMarkup` (required), `complexity`, `gif`                                   | 2.6 features                                            | Exhaustive `switch`es over these need the new cases                              |
+| `ValidationResult` gains `warnings: string[]` (required); `ImageModelConstraints` gains `provisional`                                                    | 2.6 parameters sent with a warning on 2.5               | Code that constructs a `ValidationResult` must add `warnings`                    |
+| `maxRedirects: 0` on every request                                                                                                                       | Never carry the API key across a redirect               | A `baseUrl` gateway that redirects must be given its final URL                   |
 | `gpt-image-2` is deprecated (shutdown 2027-02-10)                                                                                                        | OpenAI deprecations page                                | Migrate to 2.6; the API class warns once per instance                            |
 | `user` is deprecated                                                                                                                                     | OpenAI deprecated it on the Image API                   | Send `safety_identifier` (≤ 128 chars, hashed)                                   |
 

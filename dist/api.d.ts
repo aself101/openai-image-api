@@ -202,6 +202,12 @@ export declare class OpenAIImageAPI {
     /**
      * Build an edit's request body. Multipart opens the input files (the caller
      * must close them, via the returned inputs); JSON opens nothing.
+     *
+     * If building the form throws, the inputs are closed here: the callers'
+     * try/finally starts only after this returns, so through the 4.0.0 candidate
+     * a throw in _buildEditForm leaked every descriptor and surfaced as a raw
+     * TypeError (tracker fce6f3c9). Validation now rejects the inputs that
+     * reached it; this is the backstop for the next one.
      */
     private _editBody;
     /**

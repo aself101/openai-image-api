@@ -25,16 +25,17 @@ it settles are marked [VERIFY live] in `src/config.ts`.
   and `xhigh`/`max` quality for gpt-image-2 and 2.5 only, the guide extends both
   to "Sunburst and Flare in GPT-Image-2.6". Both are accepted on 2.6; if the API
   refuses them, its 400 comes back.
-- **`complexity`** (`low|medium|high`) on generations and edits, 2.6 only (the
+- **`complexity`** (`low|medium|high`) on generations and edits for 2.6 (the
   guide and changelog introduce it with 2.6; the reference does not scope it).
-  Other models get a named rejection. The API defaults to `high` on 2.6.
-- **Animated GIF output** (`output_format: 'gif'`, 2.6) with `frame_count`
+  On the 2.5 models it is sent with a warning (see `provisional` below);
+  gpt-image-2 gets a named rejection. The API defaults to `high` on 2.6.
+- **Animated GIF output** (`output_format: 'gif'`, 2.6; a warning on 2.5) with `frame_count`
   (2–16) and `frame_duration_ms` (≥ 20). `size` is per frame — `auto` or a
   multiple-of-16 `WIDTHxHEIGHT` — so the still-image pixel floor no longer
   applies to it. Refused with streaming, `partial_images`, a mask, or
   `output_compression`. The guide caps the frame delay at 2000 ms, the
   reference publishes only the minimum; only the minimum is enforced.
-- **SVG output** (`output_format: 'svg'`, 2.6) with the optional `svg` object
+- **SVG output** (`output_format: 'svg'`, 2.6; a warning on 2.5) with the optional `svg` object
   (`model`, `reasoning.effort` `none`…`max`). Refused with `n` ≠ 1, streaming,
   `partial_images` or `output_compression`; `svg` without svg output is refused.
   Multipart edits send `svg[model]` (the guide's spelling) and
@@ -56,6 +57,15 @@ it settles are marked [VERIFY live] in `src/config.ts`.
   three also written to the CLI's metadata sidecar. New types
   `ImageComplexity`, `SvgOptions`, `SvgReasoningEffort`, `ImageReference`,
   `EditImageInput`, `GifConstraint`.
+- **Provisional parameters and `ValidationResult.warnings`.** A value the docs
+  introduce with a newer generation without ruling it out for an older one is
+  sent with a warning instead of refused: on the 2.5 models, `complexity` and
+  GIF/SVG output (the GIF frame rules still apply). The constraint table
+  records them in `ImageModelConstraints.provisional`
+  (`ProvisionalConstraints`); `validateModelParams` returns them in a new,
+  always-present `warnings` array, and the API class logs each one. Refusing
+  them would tighten a constraint OpenAI does not publish, which
+  `src/config.ts` rules out; `npm run probe:live` settles each one.
 - `DEFAULT_EDIT_MODEL`, `validateGifFrameSize`, `SVG_REASONING_EFFORTS`,
   `SAFETY_IDENTIFIER_MAX_LENGTH` from `openai-image-api/config`.
 - CLI: `--sunburst-25`, `--flare-25`, `--complexity`, `--frame-count`,
@@ -93,6 +103,8 @@ it settles are marked [VERIFY live] in `src/config.ts`.
   `ImageResponse.output_format` and the stream events' `output_format`; they
   appear only when requested. `ImageModelConstraints` gains `supportsMarkup`
   (required), `complexity` and `gif`. Exhaustive `switch`es need the new cases.
+- `ValidationResult` gains a required `warnings: string[]`. Code that builds a
+  `ValidationResult` itself needs the field; code that reads one does not.
 - The CLI's default output directory follows the default model
   (`datasets/openai/gpt-image-2.6-flare`, `…-2.6-sunburst` for `--edit`), so
   runs without `--output-dir` stop writing into the 2.5 folders.
@@ -131,12 +143,41 @@ it settles are marked [VERIFY live] in `src/config.ts`.
 
 ### Fixed
 
+- `output_compression: null` (or `NaN`, `Infinity`, a string) passed validation,
+  because `null < 0` and `null > 100` are both false. A multipart edit then
+  failed with a raw `TypeError` from `null.toString()`, and a generation sent
+  `null` to the API. It is now a `validation_error` ("must be a number between
+  0 and 100"), raised before any file is opened. Fractions are still accepted:
+  the reference publishes a range, not an integer rule. If building a multipart
+  edit body throws for any other reason, the opened input files are closed and
+  the error is an `OpenAIImageAPIError`.
+- The CLI's dry-run log and metadata sidecar wrote http(s) `image_url` inputs in
+  full, presigned query signatures and `user:pass@` credentials included. They
+  now keep the origin and path and say what was removed; `data:` URLs are
+  summarised as before (now also with leading whitespace), and any other scheme
+  is not logged.
+- A GIF or SVG request whose response holds no `b64_json` saved nothing and the
+  CLI still printed "Success! Generated 0 image(s)" and exited 0, after the
+  request was billed. It now writes the metadata sidecar (usage included) and
+  fails the job (exit 1). Other formats are unchanged.
 - The CLI printed a deprecation notice twice (its own, then the API class's).
   It is printed once, and before validation, so a request refused on a
   deprecated model still names the shutdown and the replacements.
 - `test/cli.test.ts` asserted the future-tense notice for gpt-image-1, so it
   failed once the clock passed 2026-10-23 (it was failing on `main`). The
   notice tests now pin the clock or accept either tense.
+
+### Security
+
+- **Redirects are no longer followed** (`maxRedirects: 0` on every image and
+  admin request). follow-redirects before 1.16.1 could carry the
+  `Authorization` header across a cross-origin redirect; api.openai.com does
+  not redirect, but a `baseUrl` gateway that does could have received the key
+  at another host. A 3xx now comes back as an error with its status.
+- `axios` ^1.20.0 → ^1.22.0 (follow-redirects 1.16.0 → 1.16.3). Dev tooling
+  updated through `npm audit fix` and `vitest` / `@vitest/coverage-v8`
+  ^4.1.12 (cross-spawn, vite, source-map-js, minimatch and vitest advisories).
+  `npm audit` reports 0 vulnerabilities, 0 in production dependencies.
 
 ## [3.1.0] - 2026-09-21
 

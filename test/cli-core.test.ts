@@ -14,8 +14,9 @@ import {
   validateOptions,
   buildJobs,
   parseEditInput,
-  redactDataUrls,
+  redactInputUrls,
   persistResult,
+  runRequest,
   describeError,
   runCli,
   type CLIOptions,
@@ -214,16 +215,39 @@ describe('cli-core', () => {
         mask: { image_url: 'https://e.com/m.png' },
         markup: { image_url: 'DATA:image/webp;base64,AAAA' },
       };
-      const out = redactDataUrls(params);
+      const out = redactInputUrls(params);
       expect(out.image).toEqual([
         { image_url: 'data:image/png (5,022 chars, not logged)' },
         { file_id: 'file-1' },
         'local.png',
       ]);
       expect(out.mask).toEqual({ image_url: 'https://e.com/m.png' });
+      expect(redactInputUrls({ image: { image_url: '  data:image/png;base64,AAAAAAAA' } }).image).toEqual({
+        image_url: 'data:image/png (30 chars, not logged)',
+      });
       expect(out.markup).toEqual({ image_url: 'data:image/webp (27 chars, not logged)' });
       expect(JSON.stringify(out)).not.toContain('AAAAAAAA');
       expect(params.image[0]).toEqual({ image_url: big }); // the request itself is untouched
+    });
+
+    it('should strip credentials, query and fragment from http(s) URLs before logging or persisting', () => {
+      const signed = 'https://user:pw@bucket.s3.amazonaws.com/a/b.png?X-Amz-Signature=deadbeef&X-Amz-Expires=60#frag';
+      const out = redactInputUrls({
+        image: [{ image_url: signed }, { image_url: 'http://example.com/plain.png' }],
+        mask: { image_url: 'https://example.com/m.png?token=secret' },
+        markup: { image_url: 'not a url' },
+      });
+      expect(out.image).toEqual([
+        { image_url: 'https://bucket.s3.amazonaws.com/a/b.png (credentials, query, fragment removed)' },
+        { image_url: 'http://example.com/plain.png' },
+      ]);
+      expect(out.mask).toEqual({ image_url: 'https://example.com/m.png (query removed)' });
+      expect(out.markup).toEqual({ image_url: '(unparseable URL, 9 chars, not logged)' });
+      expect(redactInputUrls({ image: { image_url: 'ftp://h/x.png?k=v' } }).image).toEqual({
+        image_url: '(ftp: URL, not logged)',
+      });
+      const text = JSON.stringify(out);
+      for (const secret of ['deadbeef', 'Signature', 'user:pw', 'token=secret']) expect(text).not.toContain(secret);
     });
 
     it('should write the redacted parameters into the metadata sidecar', async () => {
@@ -248,6 +272,53 @@ describe('cli-core', () => {
         expect(text).not.toContain('BBBBBBBB');
         expect(JSON.parse(text).parameters.image).toEqual({ image_url: 'data:image/png (4,022 chars, not logged)' });
         expect(JSON.parse(text).response.model).toBe('gpt-image-2.6-sunburst');
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('should fail a gif or svg request that saved nothing, after writing the sidecar', async () => {
+      const fs = await import('fs/promises');
+      const os = await import('os');
+      const pathMod = await import('path');
+      const dir = await fs.mkdtemp(pathMod.join(os.tmpdir(), 'openai-img-empty-'));
+      try {
+        // the payload arrived somewhere other than b64_json
+        vi.spyOn(api, 'generateImage').mockResolvedValue({
+          created: 1,
+          data: [{ url: 'https://example.com/out.gif' }],
+          usage: { total_tokens: 9 },
+        } as never);
+        for (const format of ['gif', 'svg'] as const) {
+          const job = {
+            api,
+            model: 'gpt-image-2.6-flare' as const,
+            prompt: `a ${format}`,
+            outputDir: dir,
+            stream: false,
+            outputFormat: format,
+            operation: 'generate' as const,
+            params: { prompt: `a ${format}`, output_format: format },
+          };
+          await expect(runRequest(job), format).rejects.toThrow(
+            new RegExp(`no ${format} image data \\(no b64_json\\), so nothing was saved.*_metadata\\.json`)
+          );
+        }
+        const sidecars = (await fs.readdir(dir)).filter((f) => f.endsWith('_metadata.json'));
+        expect(sidecars).toHaveLength(2);
+        // a png request that saved nothing keeps the 3.x behaviour (scope of tracker 31517396)
+        await expect(
+          runRequest({
+            api,
+            model: 'gpt-image-2.6-flare',
+            prompt: 'a png',
+            outputDir: dir,
+            stream: false,
+            outputFormat: 'png',
+            operation: 'generate',
+            params: { prompt: 'a png' },
+          })
+        ).resolves.toBeUndefined();
       } finally {
         await fs.rm(dir, { recursive: true, force: true });
       }

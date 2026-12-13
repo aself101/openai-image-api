@@ -363,6 +363,15 @@ export interface FlexibleSizeConstraint {
     /** Resolutions with more pixels than this are documented as experimental */
     experimentalAbovePixels: number;
 }
+/** Values a model is not documented to accept and not documented to refuse */
+export interface ProvisionalConstraints {
+    /** Complexity levels sent with a warning */
+    complexity?: ImageComplexity[];
+    /** Output formats sent with a warning */
+    outputFormats?: ImageOutputFormat[];
+    /** GIF limits applied when a provisional `gif` is sent */
+    gif?: GifConstraint;
+}
 /** GIF output limits a model publishes */
 export interface GifConstraint {
     /** Frames per animation */
@@ -407,6 +416,12 @@ export interface ImageModelConstraints {
     gif?: GifConstraint;
     /** Whether edits accept a `markup` annotation layer */
     supportsMarkup: boolean;
+    /**
+     * Values the docs introduce with a newer generation and do not rule out for
+     * this model. They are sent with a warning (`ValidationResult.warnings`)
+     * rather than refused, until `scripts/probe-live.mjs` settles them.
+     */
+    provisional?: ProvisionalConstraints;
     /** Maximum image file size in bytes */
     imageMaxSize: number;
     /** Maximum images per edit request */
@@ -438,6 +453,11 @@ export interface ValidationResult {
     valid: boolean;
     /** Array of error messages if validation failed */
     errors: string[];
+    /**
+     * Values sent although this package cannot confirm the model accepts them
+     * (see `ImageModelConstraints.provisional`). They never make `valid` false.
+     */
+    warnings: string[];
 }
 /** CLI spinner interface */
 export interface Spinner {

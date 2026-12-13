@@ -43,8 +43,8 @@ export function describeValue(value) {
  *
  * Commander hands back untyped strings; casting them to the literal unions the
  * API expects would let `--quality bogus` type-check. Membership is checked
- * here so the value is genuinely narrowed. Per-model rules (e.g. `gif` only on
- * 2.6) are still enforced by validateModelParams downstream.
+ * here so the value is genuinely narrowed. Per-model rules (e.g. `xhigh` quality
+ * not on gpt-image-2) are still enforced by validateModelParams downstream.
  */
 export function oneOf(value, allowed, flag) {
     if (value === undefined)

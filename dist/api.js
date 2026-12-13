@@ -111,6 +111,14 @@ const DEFAULT_REQUEST_TIMEOUT = 180_000;
  */
 const MAX_RESPONSE_BYTES = 256 * 1024 * 1024;
 /**
+ * Redirects are never followed. The OpenAI API does not redirect, and
+ * follow-redirects has carried the Authorization header across a cross-origin
+ * redirect (fixed in 1.16.1); with a gateway baseUrl that redirects, a followed
+ * redirect could hand the API key to another host. A 3xx is returned as an
+ * error carrying its status instead.
+ */
+const MAX_REDIRECTS = 0;
+/**
  * Wrapper class for the OpenAI Image API.
  *
  * Provides methods to generate and edit images with GPT Image models, with
@@ -335,7 +343,11 @@ export class OpenAIImageAPI {
         });
         try {
             let response;
-            const limits = { maxContentLength: MAX_RESPONSE_BYTES, maxBodyLength: MAX_RESPONSE_BYTES };
+            const limits = {
+                maxContentLength: MAX_RESPONSE_BYTES,
+                maxBodyLength: MAX_RESPONSE_BYTES,
+                maxRedirects: MAX_REDIRECTS,
+            };
             if (method.toUpperCase() === 'GET') {
                 response = await axios.get(url, { headers, timeout: this.requestTimeout, ...limits });
             }
@@ -382,6 +394,7 @@ export class OpenAIImageAPI {
                 headers,
                 timeout: this.requestTimeout,
                 responseType: 'stream',
+                maxRedirects: MAX_REDIRECTS,
             });
             stream = response.data;
         }
@@ -637,6 +650,8 @@ export class OpenAIImageAPI {
                 : '';
             this._reject(`Parameter validation failed:\n  - ${validation.errors.join('\n  - ')}${hint}`, 'validation_error');
         }
+        for (const warning of validation.warnings)
+            this.logger.warn(warning);
     }
     /**
      * Shared pre-flight for generation requests.
@@ -776,13 +791,25 @@ export class OpenAIImageAPI {
     /**
      * Build an edit's request body. Multipart opens the input files (the caller
      * must close them, via the returned inputs); JSON opens nothing.
+     *
+     * If building the form throws, the inputs are closed here: the callers'
+     * try/finally starts only after this returns, so through the 4.0.0 candidate
+     * a throw in _buildEditForm leaked every descriptor and surfaced as a raw
+     * TypeError (tracker fce6f3c9). Validation now rejects the inputs that
+     * reached it; this is the backstop for the next one.
      */
     async _editBody(params, model, plan) {
         if (plan.kind === 'json') {
             return { body: { kind: 'json', data: this._buildEditJson({ ...params, model }, plan) } };
         }
         const inputs = await this._openEditInputs(plan, model);
-        return { body: { kind: 'multipart', form: this._buildEditForm({ ...params, model }, inputs) }, inputs };
+        try {
+            return { body: { kind: 'multipart', form: this._buildEditForm({ ...params, model }, inputs) }, inputs };
+        }
+        catch (error) {
+            await this._closeEditInputs(inputs);
+            this._reject(`Could not build the edit request: ${getErrorMessage(error)}`, 'validation_error', error);
+        }
     }
     /**
      * Convert a terminal stream event into the buffered response shape, so

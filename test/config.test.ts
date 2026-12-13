@@ -426,6 +426,35 @@ describe('Configuration', () => {
       expect(result.errors[0]).toMatch(/between 0 and 100/);
     });
 
+    it('should reject a null, NaN, infinite or non-number output_compression (null passed through 4.0.0-candidate)', () => {
+      for (const bad of [null, NaN, Infinity, -Infinity, '50']) {
+        const result = validateModelParams('gpt-image-2.6-flare', {
+          output_compression: bad as unknown as number,
+          output_format: 'jpeg',
+        });
+        expect(result.errors, String(bad)).toEqual(['output_compression must be a number between 0 and 100']);
+      }
+      // the reference gives a range, not an integer rule
+      expect(
+        validateModelParams('gpt-image-2.6-flare', { output_compression: 42.5, output_format: 'jpeg' }).valid
+      ).toBe(true);
+    });
+
+    it('should reject null for every numeric field', () => {
+      const nulls: Array<[string, Record<string, unknown>]> = [
+        ['n', { n: null }],
+        ['partial_images', { partial_images: null }],
+        ['frame_count', { output_format: 'gif', frame_count: null }],
+        ['frame_duration_ms', { output_format: 'gif', frame_duration_ms: null }],
+        ['output_compression', { output_format: 'webp', output_compression: null }],
+      ];
+      for (const [field, params] of nulls) {
+        const result = validateModelParams('gpt-image-2.6-flare', params);
+        expect(result.valid, field).toBe(false);
+        expect(result.errors.join(' '), field).toContain(field);
+      }
+    });
+
     it('should reject input_fidelity on gpt-image-2 and the 2.5 models', () => {
       for (const model of ['gpt-image-2', 'gpt-image-2.5-sunburst', 'gpt-image-2.5-flare']) {
         const result = validateModelParams(model, { input_fidelity: 'high' });
@@ -473,24 +502,44 @@ describe('Configuration', () => {
   describe('GPT-Image-2.6 parameters', () => {
     const v = validateModelParams;
 
-    it('complexity: accepted on 2.6, named rejection elsewhere', () => {
+    it('complexity: accepted on 2.6, a warning on 2.5, named rejection on gpt-image-2', () => {
       for (const level of ['low', 'medium', 'high'] as const) {
         expect(v('gpt-image-2.6-flare', { complexity: level }).valid).toBe(true);
       }
       expect(v('gpt-image-2.6-flare', { complexity: 'max' as unknown as 'low' }).errors[0]).toMatch(
         /Invalid complexity "max"/
       );
-      expect(v('gpt-image-2.5-flare', { complexity: 'low' }).errors).toEqual([
-        'complexity is not accepted by gpt-image-2.5-flare; it is a GPT-Image-2.6 parameter',
+      expect(v('gpt-image-2.6-flare', { complexity: 'low' }).warnings).toEqual([]);
+      // provisional on 2.5: sent, with a warning, until the live probe settles it
+      const on25 = v('gpt-image-2.5-flare', { complexity: 'low' });
+      expect(on25.valid).toBe(true);
+      expect(on25.warnings).toEqual([
+        'complexity is not documented for gpt-image-2.5-flare; sending it and letting the API decide (unconfirmed by this package)',
+      ]);
+      // a value outside the 2.6 set is still an error on 2.5
+      expect(v('gpt-image-2.5-flare', { complexity: 'max' as unknown as 'low' }).errors[0]).toMatch(
+        /Invalid complexity "max" for gpt-image-2.5-flare/
+      );
+      expect(v('gpt-image-2', { complexity: 'low' }).errors).toEqual([
+        'complexity is not accepted by gpt-image-2; it is a GPT-Image-2.6 parameter',
       ]);
     });
 
-    it('gif: accepted on 2.6 only, with frame bounds', () => {
+    it('gif: accepted on 2.6, a warning on 2.5, refused on gpt-image-2, with frame bounds', () => {
       expect(v('gpt-image-2.6-sunburst', { output_format: 'gif', frame_count: 2, frame_duration_ms: 20 }).valid).toBe(
         true
       );
       expect(v('gpt-image-2.6-sunburst', { output_format: 'gif', frame_count: 16 }).valid).toBe(true);
-      expect(v('gpt-image-2.5-sunburst', { output_format: 'gif' }).errors[0]).toMatch(/Invalid output_format "gif"/);
+      const gif25 = v('gpt-image-2.5-sunburst', { output_format: 'gif', frame_count: 4 });
+      expect(gif25.valid).toBe(true);
+      expect(gif25.warnings).toEqual([
+        'output_format "gif" is not documented for gpt-image-2.5-sunburst; sending it and letting the API decide (unconfirmed by this package)',
+      ]);
+      // the provisional GIF rule still bounds the frame fields on 2.5
+      expect(v('gpt-image-2.5-sunburst', { output_format: 'gif', frame_count: 17 }).errors).toEqual([
+        'frame_count must be an integer between 2 and 16',
+      ]);
+      expect(v('gpt-image-2', { output_format: 'gif' }).errors[0]).toMatch(/Invalid output_format "gif"/);
       for (const frame_count of [1, 17, 2.5]) {
         expect(v('gpt-image-2.6-flare', { output_format: 'gif', frame_count }).errors, String(frame_count)).toEqual([
           'frame_count must be an integer between 2 and 16',
@@ -533,13 +582,17 @@ describe('Configuration', () => {
       expect(validateGifFrameSize('big')[0]).toMatch(/positive multiples of 16/);
     });
 
-    it('svg: 2.6 only, n=1, no partial images or compression; svg options only with svg', () => {
+    it('svg: 2.6, a warning on 2.5, n=1, no partial images or compression; svg options only with svg', () => {
       expect(v('gpt-image-2.6-flare', { output_format: 'svg' }).valid).toBe(true);
       expect(
         v('gpt-image-2.6-flare', { output_format: 'svg', svg: { model: 'author-x', reasoning: { effort: 'none' } } })
           .valid
       ).toBe(true);
-      expect(v('gpt-image-2.5-flare', { output_format: 'svg' }).errors[0]).toMatch(/Invalid output_format "svg"/);
+      const svg25 = v('gpt-image-2.5-flare', { output_format: 'svg' });
+      expect(svg25.valid).toBe(true);
+      expect(svg25.warnings[0]).toMatch(/^output_format "svg" is not documented for gpt-image-2.5-flare/);
+      expect(v('gpt-image-2.5-flare', { output_format: 'svg', n: 2 }).errors).toEqual(['SVG output requires n=1']);
+      expect(v('gpt-image-2', { output_format: 'svg' }).errors[0]).toMatch(/Invalid output_format "svg"/);
       expect(v('gpt-image-2.6-flare', { output_format: 'svg', n: 2 }).errors).toEqual(['SVG output requires n=1']);
       expect(v('gpt-image-2.6-flare', { output_format: 'svg', partial_images: 0 }).errors).toEqual([
         'SVG output does not support partial_images',

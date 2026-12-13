@@ -123,6 +123,7 @@ describe('OpenAIImageAPI', () => {
           timeout: 180000,
           maxContentLength: 256 * 1024 * 1024,
           maxBodyLength: 256 * 1024 * 1024,
+          maxRedirects: 0,
         })
       );
       expect(result).toEqual(okResponse.data);
@@ -708,6 +709,111 @@ describe('OpenAIImageAPI', () => {
       expect(formText((axios.post as Mock).mock.calls[2]?.[1])).toMatch(/name="markup"/);
     });
 
+    it('passes n, size, quality, background, output fields and moderation through on a JSON (reference) edit', async () => {
+      await fast.generateImageEdit({
+        image: { file_id: 'file-1' },
+        prompt: 'x',
+        model: 'gpt-image-2.6-flare',
+        n: 3,
+        size: '1536x1024',
+        quality: 'high',
+        background: 'opaque',
+        output_format: 'webp',
+        output_compression: 40,
+        moderation: 'low',
+      });
+      expect((axios.post as Mock).mock.calls[0]?.[1]).toEqual({
+        images: [{ file_id: 'file-1' }],
+        prompt: 'x',
+        model: 'gpt-image-2.6-flare',
+        n: 3,
+        size: '1536x1024',
+        quality: 'high',
+        background: 'opaque',
+        output_format: 'webp',
+        output_compression: 40,
+        moderation: 'low',
+      });
+    });
+
+    it('sends the mask file as its own part on a local-file (multipart) edit, with the core fields', async () => {
+      const pathMod = await import('path');
+      const mask = pathMod.join(dir, 'mask.png');
+      await (await fsP()).writeFile(mask, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]));
+      await fast.generateImageEdit({
+        image: png,
+        mask,
+        prompt: 'x',
+        n: 2,
+        size: '1024x1536',
+        background: 'opaque',
+        output_format: 'jpeg',
+        output_compression: 70,
+        moderation: 'low',
+      });
+      const body = formText((axios.post as Mock).mock.calls[0]?.[1]);
+      expect(body).toMatch(/name="mask"; filename="mask\.png"\r\nContent-Type: image\/png/);
+      expect(body).toMatch(/name="n"\r\n\r\n2/);
+      expect(body).toMatch(/name="size"\r\n\r\n1024x1536/);
+      expect(body).toMatch(/name="background"\r\n\r\nopaque/);
+      expect(body).toMatch(/name="output_compression"\r\n\r\n70/);
+      expect(body).toMatch(/name="moderation"\r\n\r\nlow/);
+    });
+
+    it('rejects output_compression: null before opening any file (raw TypeError and fd leak in the 4.0.0 candidate)', async () => {
+      const err = await fast
+        .generateImageEdit({
+          image: [png, png],
+          prompt: 'x',
+          output_format: 'jpeg',
+          output_compression: null as unknown as number,
+        })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(OpenAIImageAPIError);
+      expect((err as OpenAIImageAPIError).type).toBe('validation_error');
+      expect((err as Error).message).toMatch(/output_compression must be a number between 0 and 100/);
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('closes every opened input when the multipart body cannot be built (skipValidation lets null through)', async () => {
+      const fs = await import('fs');
+      const openFds = () => fs.readdirSync('/dev/fd').length;
+      const loose = new OpenAIImageAPI({
+        apiKey: 'sk-test-key-123',
+        logLevel: 'ERROR',
+        rateLimitDelay: 0,
+        skipValidation: true,
+      });
+      const before = openFds();
+      const err = await loose
+        .generateImageEdit({
+          image: [png, png, png],
+          prompt: 'x',
+          output_format: 'jpeg',
+          output_compression: null as unknown as number,
+        })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(OpenAIImageAPIError);
+      expect((err as Error).message).toMatch(/^Could not build the edit request/);
+      expect(openFds()).toBe(before);
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('logs a warning and sends complexity, gif and svg on a 2.5 model', async () => {
+      const warn = vi.spyOn(priv(fast).logger, 'warn');
+      await fast.generateImage({ prompt: 'x', model: 'gpt-image-2.5-flare', complexity: 'low', output_format: 'gif' });
+      await fast.generateImage({ prompt: 'y', model: 'gpt-image-2.5-sunburst', output_format: 'svg' });
+      expect(axios.post).toHaveBeenCalledTimes(2);
+      expect((axios.post as Mock).mock.calls[0]?.[1]).toMatchObject({ complexity: 'low', output_format: 'gif' });
+      const messages = warn.mock.calls.map((c: unknown[]) => String(c[0]));
+      expect(messages).toContain(
+        'complexity is not documented for gpt-image-2.5-flare; sending it and letting the API decide (unconfirmed by this package)'
+      );
+      expect(
+        messages.filter((m) => /^output_format "(gif|svg)" is not documented for gpt-image-2\.5/.test(m))
+      ).toHaveLength(2);
+    });
+
     it('sends the same compacted svg in JSON and multipart, omitting an empty one', async () => {
       const svg = { model: 'author-1', reasoning: null };
       await fast.generateImageEdit({ image: { file_id: 'file-1' }, prompt: 'x', output_format: 'svg', svg });
@@ -824,6 +930,7 @@ describe('OpenAIImageAPI', () => {
         { prompt: 'a river', model: 'gpt-image-2.6-flare', stream: true, partial_images: 2 },
         expect.objectContaining({
           responseType: 'stream',
+          maxRedirects: 0,
           headers: expect.objectContaining({ Accept: 'text/event-stream' }),
         })
       );
