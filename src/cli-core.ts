@@ -347,6 +347,30 @@ export function resolveModel(options: CLIOptions): ImageModel {
 }
 
 /**
+ * A copy of request parameters fit to log or persist: every `data:` URL in an
+ * edit input is replaced by its media type and length. A data URL can be 20 MB
+ * of base64 per input; through 3.x parameters held only paths.
+ *
+ * @param params - Request parameters as sent
+ * @returns The same parameters with data URLs summarised
+ */
+export function redactDataUrls<T extends object>(params: T): T {
+  const summarise = (input: unknown): unknown => {
+    const url = (input as { image_url?: unknown } | null)?.image_url;
+    if (typeof url !== 'string' || !url.toLowerCase().startsWith('data:')) return input;
+    const mediaType = /^data:([^;,]*)/i.exec(url)?.[1] || 'unknown';
+    return { image_url: `data:${mediaType} (${url.length.toLocaleString()} chars, not logged)` };
+  };
+  const out: Record<string, unknown> = { ...(params as Record<string, unknown>) };
+  for (const key of ['image', 'mask', 'markup']) {
+    const value = out[key];
+    if (value === undefined) continue;
+    out[key] = Array.isArray(value) ? value.map(summarise) : summarise(value);
+  }
+  return out as T;
+}
+
+/**
  * Run exactly the pre-flight a real request would run — key, prompt, constraint
  * table, and for edits every input file opened and header-checked — without
  * sending anything. Through 2.1.1 the dry-run path never validated; through
@@ -360,7 +384,7 @@ export async function dryRun(job: RequestJob, validate: boolean): Promise<void> 
       ? 'Dry run - request validated successfully:'
       : 'Dry run - constraint check skipped (--no-validate); inputs verified; parameters as they would be sent:'
   );
-  logger.info(JSON.stringify(job.params, null, 2));
+  logger.info(JSON.stringify(redactDataUrls(job.params), null, 2));
 }
 
 /**
@@ -387,7 +411,7 @@ export async function persistResult(
       model,
       operation,
       timestamp: new Date().toISOString(),
-      parameters,
+      parameters: redactDataUrls(parameters),
       response: {
         created: response.created,
         images: savedPaths,
@@ -528,7 +552,7 @@ export function buildProgram(version: string): Command {
     )
     .option(
       '--image <path|url|file_id:ID>',
-      'Input image for --edit: a local path, an https:// or data: URL, or file_id:<Files API id> (repeat for up to 16)',
+      'Input image for --edit: a local path, an http(s):// or data: URL, or file_id:<Files API id> (repeat for up to 16)',
       (value: string, previous: string[]) => {
         return previous ? [...previous, value] : [value];
       },

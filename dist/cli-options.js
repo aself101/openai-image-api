@@ -6,13 +6,20 @@
  * type-checking as a literal union. cli-core.ts and cost-cli.ts both import
  * from here (cli-core imports cost-cli, so the helpers cannot live in either).
  */
+import { MODEL_CONSTRAINTS, SVG_REASONING_EFFORTS } from './config.js';
 export const LOG_LEVELS = ['DEBUG', 'INFO', 'WARNING', 'ERROR'];
 export const QUALITIES = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
 export const BACKGROUNDS = ['auto', 'transparent', 'opaque'];
 export const MODERATIONS = ['auto', 'low'];
-export const OUTPUT_FORMATS = ['png', 'jpeg', 'webp', 'gif', 'svg'];
-export const COMPLEXITIES = ['low', 'medium', 'high'];
-export const SVG_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+/** Every format some catalogued model accepts; per-model rules apply downstream */
+export const OUTPUT_FORMATS = [
+    ...new Set(Object.values(MODEL_CONSTRAINTS).flatMap((c) => c.outputFormats)),
+];
+/** Every complexity level some catalogued model accepts */
+export const COMPLEXITIES = [
+    ...new Set(Object.values(MODEL_CONSTRAINTS).flatMap((c) => c.complexity ?? [])),
+];
+export const SVG_EFFORTS = SVG_REASONING_EFFORTS;
 export const INPUT_FIDELITIES = ['high', 'low'];
 /** Render an arbitrary flag value for an error message without '[object Object]' */
 export function describeValue(value) {

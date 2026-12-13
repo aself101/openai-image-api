@@ -7,6 +7,7 @@
  * from here (cli-core imports cost-cli, so the helpers cannot live in either).
  */
 
+import { MODEL_CONSTRAINTS, SVG_REASONING_EFFORTS } from './config.js';
 import type {
   ImageBackground,
   ImageComplexity,
@@ -22,9 +23,15 @@ export const LOG_LEVELS: readonly LogLevel[] = ['DEBUG', 'INFO', 'WARNING', 'ERR
 export const QUALITIES: readonly ImageQuality[] = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
 export const BACKGROUNDS: readonly ImageBackground[] = ['auto', 'transparent', 'opaque'];
 export const MODERATIONS: readonly ImageModeration[] = ['auto', 'low'];
-export const OUTPUT_FORMATS: readonly ImageOutputFormat[] = ['png', 'jpeg', 'webp', 'gif', 'svg'];
-export const COMPLEXITIES: readonly ImageComplexity[] = ['low', 'medium', 'high'];
-export const SVG_EFFORTS: readonly SvgReasoningEffort[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+/** Every format some catalogued model accepts; per-model rules apply downstream */
+export const OUTPUT_FORMATS: readonly ImageOutputFormat[] = [
+  ...new Set(Object.values(MODEL_CONSTRAINTS).flatMap((c) => c.outputFormats)),
+];
+/** Every complexity level some catalogued model accepts */
+export const COMPLEXITIES: readonly ImageComplexity[] = [
+  ...new Set(Object.values(MODEL_CONSTRAINTS).flatMap((c) => c.complexity ?? [])),
+];
+export const SVG_EFFORTS: readonly SvgReasoningEffort[] = SVG_REASONING_EFFORTS;
 export const INPUT_FIDELITIES: readonly InputFidelity[] = ['high', 'low'];
 
 /** Render an arbitrary flag value for an error message without '[object Object]' */

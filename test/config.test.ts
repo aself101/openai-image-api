@@ -180,7 +180,11 @@ describe('Configuration', () => {
 
   describe('Model deprecations', () => {
     it('should record the gpt-image-2 shutdown (snapshot included) with the 2.6 replacements', () => {
-      const expected = { shutdown: '2027-02-10', replacements: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'] };
+      const expected = {
+        shutdown: '2027-02-10',
+        replacements: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'],
+        replacement: 'gpt-image-2.6-sunburst', // deprecated alias, kept through 4.x
+      };
       expect(MODEL_DEPRECATIONS['gpt-image-2']).toEqual(expected);
       expect(getModelDeprecation('gpt-image-2-2026-04-21')).toEqual(expected);
     });
@@ -221,6 +225,7 @@ describe('Configuration', () => {
     it('should point every deprecated model at a live replacement', () => {
       for (const dep of Object.values(MODEL_DEPRECATIONS)) {
         expect(dep.replacements.length).toBeGreaterThan(0);
+        expect(dep.replacement).toBe(dep.replacements[0]);
         for (const r of dep.replacements) {
           expect(MODEL_CONSTRAINTS[r], r).toBeDefined();
           expect(getModelDeprecation(r), r).toBeNull();
@@ -565,6 +570,21 @@ describe('Configuration', () => {
       expect(v('gpt-image-2.6-sunburst', { markup: 'o.png', mask: 'm.png' }).errors).toEqual([
         'markup cannot be combined with mask',
       ]);
+    });
+
+    it('streaming: gif and svg refused by the public validator too', () => {
+      expect(v('gpt-image-2.6-flare', { output_format: 'gif' }, { streaming: true }).errors).toEqual([
+        'GIF output does not support streaming',
+      ]);
+      expect(v('gpt-image-2.6-flare', { output_format: 'svg' }, { streaming: true }).errors).toEqual([
+        'SVG output does not support streaming',
+      ]);
+      expect(v('gpt-image-2.6-flare', { output_format: 'png' }, { streaming: true }).valid).toBe(true);
+    });
+
+    it('an empty mask is absent for the markup and gif rules', () => {
+      expect(v('gpt-image-2.6-sunburst', { markup: 'o.png', mask: '' }).valid).toBe(true);
+      expect(v('gpt-image-2.6-sunburst', { output_format: 'gif', mask: '' }).valid).toBe(true);
     });
 
     it('safety_identifier: at most 128 characters', () => {

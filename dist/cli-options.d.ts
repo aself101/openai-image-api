@@ -11,7 +11,9 @@ export declare const LOG_LEVELS: readonly LogLevel[];
 export declare const QUALITIES: readonly ImageQuality[];
 export declare const BACKGROUNDS: readonly ImageBackground[];
 export declare const MODERATIONS: readonly ImageModeration[];
+/** Every format some catalogued model accepts; per-model rules apply downstream */
 export declare const OUTPUT_FORMATS: readonly ImageOutputFormat[];
+/** Every complexity level some catalogued model accepts */
 export declare const COMPLEXITIES: readonly ImageComplexity[];
 export declare const SVG_EFFORTS: readonly SvgReasoningEffort[];
 export declare const INPUT_FIDELITIES: readonly InputFidelity[];

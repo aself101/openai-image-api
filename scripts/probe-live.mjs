@@ -9,7 +9,11 @@
  * and prints what the API actually said, so the tables can be corrected
  * before a release instead of by a user's 400.
  *
- * It spends money: about 14 billable images, almost all at quality "low"
+ * Not covered: edits by `file_id` (needs a Files API upload first), and the
+ * multipart `svg[model]` / `svg[reasoning][effort]` keys (need a project with
+ * SVG model selection and an author model id to name).
+ *
+ * It spends money: about 17 billable images, almost all at quality "low"
  * (one "xhigh", one "max", two GIFs, one SVG). Requests expected to be refused
  * cost nothing. Needs OPENAI_API_KEY; the GIF and SVG rows also need the
  * preview / project access OpenAI grants separately, and report a 403/400
@@ -19,12 +23,13 @@
  *
  * Every request is sent with skipValidation, so the package's own rules never
  * stand between the probe and the API. Exit 0 when every row matched its
- * expectation, 1 otherwise. Rows marked "decides" have no expectation: their
+ * expectation, 1 on any UNEXPECTED or ERROR row (a GIF/SVG row without preview
+ * access is a 403, so ERROR; its detail says so). Rows marked "decides" have no expectation: their
  * answer settles an open question and is printed for a human to carry into
  * config.ts.
  */
 
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
@@ -36,6 +41,7 @@ const argValue = (flag) => {
   return i === -1 ? undefined : args[i + 1];
 };
 const outDir = argValue('--out') ?? mkdtempSync(path.join(tmpdir(), 'openai-img-probe-'));
+mkdirSync(outDir, { recursive: true });
 const only = argValue('--only')?.split(',');
 
 if (!process.env.OPENAI_API_KEY) {
@@ -110,8 +116,11 @@ const api = new OpenAIImageAPI({ skipValidation: true, logLevel: 'ERROR', rateLi
 const LOW = { quality: 'low', size: '1024x1024' };
 
 /**
- * expect: 'ok' (2xx), 'refused' (4xx), or 'decides' (no expectation; the answer
- * settles an open question).
+ * expect: 'ok' (2xx), 'refused' (the API judged the request: a 4xx other than
+ * 401/403/429), or 'decides' (no expectation; the answer settles an open
+ * question). Anything else — no key, no access, rate limit, 5xx, network — is
+ * 'error', which never matches an expectation, so an outage cannot pass a
+ * refusal probe.
  */
 const probes = [
   {
@@ -217,6 +226,70 @@ const probes = [
     claim: 'gpt-image-1 is shut down',
     expect: 'refused',
     run: () => api.generateImage({ prompt: 'x', model: 'gpt-image-1', ...LOW }),
+  },
+  {
+    id: 'gpt-image-1.5',
+    claim: 'gpt-image-1.5 is shut down (deprecations page; the reference still lists it)',
+    expect: 'refused',
+    run: () => api.generateImage({ prompt: 'x', model: 'gpt-image-1.5', ...LOW }),
+  },
+  {
+    id: 'gpt-image-1-mini',
+    claim: 'gpt-image-1-mini is shut down (deprecations page; the reference still lists it)',
+    expect: 'refused',
+    run: () => api.generateImage({ prompt: 'x', model: 'gpt-image-1-mini', ...LOW }),
+  },
+  {
+    id: 'gif-25',
+    claim: 'GIF output on gpt-image-2.5-flare (config: refused; guide scopes GIF to 2.6)',
+    expect: 'decides',
+    run: () =>
+      api.generateImage({
+        prompt: 'a lantern',
+        model: 'gpt-image-2.5-flare',
+        quality: 'low',
+        output_format: 'gif',
+        frame_count: 2,
+      }),
+  },
+  {
+    id: 'svg-effort-only',
+    claim: 'svg with reasoning but no model on a generation (config: refused; reference makes svg.model required)',
+    expect: 'decides',
+    run: () =>
+      api.generateImage({
+        prompt: 'a flat logo',
+        model: 'gpt-image-2.6-flare',
+        quality: 'low',
+        output_format: 'svg',
+        svg: { reasoning: { effort: 'low' } },
+      }),
+  },
+  {
+    id: 'svg-edit',
+    claim: 'SVG output from a multipart edit (needs project access)',
+    expect: 'decides',
+    run: () =>
+      api.generateImageEdit({
+        image: sceneFile,
+        prompt: 'vectorize this',
+        model: 'gpt-image-2.6-flare',
+        quality: 'low',
+        output_format: 'svg',
+      }),
+  },
+  {
+    id: 'markup-json',
+    claim: 'markup sent as a JSON data-URL reference on gpt-image-2.6-flare',
+    expect: 'ok',
+    run: () =>
+      api.generateImageEdit({
+        image: { image_url: sceneDataUrl },
+        markup: { image_url: `data:image/png;base64,${readFileSync(overlayFile).toString('base64')}` },
+        prompt: 'Make the circled area red. Remove the circle.',
+        model: 'gpt-image-2.6-flare',
+        ...LOW,
+      }),
   },
   {
     id: 'input-fidelity-26',
@@ -328,10 +401,19 @@ for (const probe of probes) {
       saved: res.data?.[0]?.b64_json ? file : undefined,
     });
   } catch (error) {
-    outcome = 'refused';
-    detail = `${error.status ?? '-'} ${error.apiMessage ?? error.message}`;
+    const status = error.status;
+    const judged = typeof status === 'number' && status >= 400 && status < 500 && ![401, 403, 429].includes(status);
+    outcome = judged ? 'refused' : 'error';
+    detail = `${status ?? '-'} ${error.apiMessage ?? error.message}`;
   }
-  const verdict = probe.expect === 'decides' ? 'DECIDES' : outcome === probe.expect ? 'as expected' : 'UNEXPECTED';
+  const verdict =
+    outcome === 'error'
+      ? 'ERROR'
+      : probe.expect === 'decides'
+        ? 'DECIDES'
+        : outcome === probe.expect
+          ? 'as expected'
+          : 'UNEXPECTED';
   rows.push({ id: probe.id, claim: probe.claim, expect: probe.expect, outcome, verdict, detail });
   console.log(`${verdict.padEnd(11)} ${probe.id.padEnd(24)} ${outcome.padEnd(8)} ${detail}`);
 }
@@ -339,4 +421,4 @@ for (const probe of probes) {
 const resultsFile = path.join(outDir, 'probe-results.json');
 writeFileSync(resultsFile, JSON.stringify({ at: new Date().toISOString(), rows }, null, 2));
 console.log(`\nprobe-live: ${rows.length} probe(s); results and images in ${outDir}`);
-process.exit(rows.some((r) => r.verdict === 'UNEXPECTED') ? 1 : 0);
+process.exit(rows.some((r) => r.verdict === 'UNEXPECTED' || r.verdict === 'ERROR') ? 1 : 0);

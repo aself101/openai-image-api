@@ -663,7 +663,7 @@ describe('OpenAIImageAPI', () => {
         [{ file_id: 'f', image_url: 'https://x' }, /exactly one of file_id or image_url/],
         [{ file_id: '' }, /image\[0\]\.file_id must be a non-empty string/],
         [{ image_url: 'not a url' }, /not a fully qualified URL or data URL/],
-        [{ image_url: 'ftp://example.com/a.png' }, /must be an https:\/\/ URL or a base64 data: URL \(got ftp:\)/],
+        [{ image_url: 'ftp://example.com/a.png' }, /must be an http\(s\):\/\/ URL or a base64 data: URL \(got ftp:\)/],
         [{ image_url: `data:image/png;base64,${'A'.repeat(20_971_520)}` }, /the limit is 20,971,520/],
       ];
       for (const [ref, message] of cases) {
@@ -695,6 +695,76 @@ describe('OpenAIImageAPI', () => {
         'gpt-image-2.6-sunburst'
       );
       expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('treats a null or empty mask/markup as absent, as 3.x did for mask', async () => {
+      await fast.generateImageEdit({ image: png, mask: null as unknown as string, prompt: 'x' });
+      await fast.generateImageEdit({ image: png, mask: '', markup: '', prompt: 'y' });
+      await fast.generateImageEdit({ image: png, mask: '', markup: png, prompt: 'z' });
+      expect(axios.post).toHaveBeenCalledTimes(3);
+      for (const [, form] of (axios.post as Mock).mock.calls.slice(0, 2)) {
+        expect(formText(form)).not.toMatch(/name="mask"|name="markup"/);
+      }
+      expect(formText((axios.post as Mock).mock.calls[2]?.[1])).toMatch(/name="markup"/);
+    });
+
+    it('sends the same compacted svg in JSON and multipart, omitting an empty one', async () => {
+      const svg = { model: 'author-1', reasoning: null };
+      await fast.generateImageEdit({ image: { file_id: 'file-1' }, prompt: 'x', output_format: 'svg', svg });
+      await fast.generateImageEdit({ image: png, prompt: 'x', output_format: 'svg', svg });
+      await fast.generateImageEdit({ image: { file_id: 'file-1' }, prompt: 'x', output_format: 'svg', svg: {} });
+      const [json, form, empty] = (axios.post as Mock).mock.calls.map(
+        (c: unknown[]) => c[1] as Record<string, unknown>
+      );
+      expect(json?.svg).toEqual({ model: 'author-1' });
+      expect(formText(form)).toMatch(/name="svg\[model\]"\r\n\r\nauthor-1/);
+      expect(formText(form)).not.toMatch(/svg\[reasoning\]/);
+      expect(empty).not.toHaveProperty('svg');
+    });
+
+    it('names the deprecation even when the request on that model is refused', async () => {
+      const warn = vi.spyOn(priv(fast).logger, 'warn');
+      await expect(fast.generateImage({ prompt: 'x', model: 'gpt-image-2', quality: 'max' })).rejects.toThrow(
+        /Invalid quality "max"/
+      );
+      expect(warn.mock.calls.map((c: unknown[]) => String(c[0])).join()).toMatch(
+        /Model gpt-image-2 (is scheduled|was removed).*2027-02-10/
+      );
+    });
+
+    it('carries model and safety_identifier from a streamed completed event into the response', async () => {
+      const done = {
+        type: 'image_generation.completed',
+        b64_json: 'ZmluYWw=',
+        created_at: 5,
+        model: 'gpt-image-2.6-flare',
+        safety_identifier: 'hash-9',
+      };
+      (axios.post as Mock).mockResolvedValue({
+        data: Readable.from([sseBody([{ event: 'image_generation.completed', data: done }])]),
+      });
+      const result = await fast.generateImageStream({ prompt: 'x', safety_identifier: 'hash-9' });
+      expect(result).toMatchObject({ model: 'gpt-image-2.6-flare', safety_identifier: 'hash-9' });
+    });
+
+    it('refuses an svg object without svg.model on a generation, but not on an edit', async () => {
+      await expect(
+        fast.generateImage({ prompt: 'x', output_format: 'svg', svg: { reasoning: { effort: 'low' } } })
+      ).rejects.toThrow('svg on a generation needs svg.model');
+      await fast.generateImageEdit({
+        image: png,
+        prompt: 'x',
+        output_format: 'svg',
+        svg: { reasoning: { effort: 'low' } },
+      });
+      expect(axios.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepts an http:// image_url, as the reference does not exclude it', async () => {
+      await fast.generateImageEdit({ image: { image_url: 'http://example.com/a.png' }, prompt: 'x' });
+      expect((axios.post as Mock).mock.calls[0][1]).toMatchObject({
+        images: [{ image_url: 'http://example.com/a.png' }],
+      });
     });
 
     it('saveImages writes gif and svg output with the response format as the extension', async () => {

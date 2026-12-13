@@ -250,6 +250,31 @@ export function resolveModel(options) {
     return options.edit ? DEFAULT_EDIT_MODEL : DEFAULT_MODEL;
 }
 /**
+ * A copy of request parameters fit to log or persist: every `data:` URL in an
+ * edit input is replaced by its media type and length. A data URL can be 20 MB
+ * of base64 per input; through 3.x parameters held only paths.
+ *
+ * @param params - Request parameters as sent
+ * @returns The same parameters with data URLs summarised
+ */
+export function redactDataUrls(params) {
+    const summarise = (input) => {
+        const url = input?.image_url;
+        if (typeof url !== 'string' || !url.toLowerCase().startsWith('data:'))
+            return input;
+        const mediaType = /^data:([^;,]*)/i.exec(url)?.[1] || 'unknown';
+        return { image_url: `data:${mediaType} (${url.length.toLocaleString()} chars, not logged)` };
+    };
+    const out = { ...params };
+    for (const key of ['image', 'mask', 'markup']) {
+        const value = out[key];
+        if (value === undefined)
+            continue;
+        out[key] = Array.isArray(value) ? value.map(summarise) : summarise(value);
+    }
+    return out;
+}
+/**
  * Run exactly the pre-flight a real request would run — key, prompt, constraint
  * table, and for edits every input file opened and header-checked — without
  * sending anything. Through 2.1.1 the dry-run path never validated; through
@@ -261,7 +286,7 @@ export async function dryRun(job, validate) {
     logger.info(validate
         ? 'Dry run - request validated successfully:'
         : 'Dry run - constraint check skipped (--no-validate); inputs verified; parameters as they would be sent:');
-    logger.info(JSON.stringify(job.params, null, 2));
+    logger.info(JSON.stringify(redactDataUrls(job.params), null, 2));
 }
 /**
  * Persist images and a metadata sidecar for one completed request.
@@ -274,7 +299,7 @@ export async function persistResult(api, response, outputDir, model, operation, 
         model,
         operation,
         timestamp: new Date().toISOString(),
-        parameters,
+        parameters: redactDataUrls(parameters),
         response: {
             created: response.created,
             images: savedPaths,
@@ -371,7 +396,7 @@ export function buildProgram(version) {
         .option('--prompt <text>', 'Text prompt (can specify multiple for batch generation)', (value, previous) => {
         return previous ? [...previous, value] : [value];
     }, [])
-        .option('--image <path|url|file_id:ID>', 'Input image for --edit: a local path, an https:// or data: URL, or file_id:<Files API id> (repeat for up to 16)', (value, previous) => {
+        .option('--image <path|url|file_id:ID>', 'Input image for --edit: a local path, an http(s):// or data: URL, or file_id:<Files API id> (repeat for up to 16)', (value, previous) => {
         return previous ? [...previous, value] : [value];
     }, [])
         .option('--mask <path|url|file_id:ID>', 'Mask image for --edit (as --image)')

@@ -62,12 +62,12 @@ export interface SvgOptions {
     model?: string;
     /** Reasoning settings for the author; omitted uses the author model's default */
     reasoning?: {
-        effort?: SvgReasoningEffort;
+        effort?: SvgReasoningEffort | null;
     } | null;
 }
 /**
  * An edit input that is not a local file: an image already uploaded to the
- * Files API, or a URL (HTTPS, or a base64 `data:` URL). Exactly one of the
+ * Files API, or a URL (http(s), or a base64 `data:` URL; markup's reference text says HTTPS). Exactly one of the
  * two fields. A request whose inputs are references is sent as JSON; a
  * request whose inputs are local paths is sent as multipart. The two cannot be
  * mixed in one request.
@@ -293,6 +293,15 @@ interface ImageStreamEventBase {
     /** Monotonic position of this event within the stream */
     sequence_number?: number;
 }
+/** Fields the reference lists on completed events only */
+interface ImageStreamCompletedFields {
+    /** Token usage for the request */
+    usage?: UsageInfo;
+    /** Model that served the request (may be a dated id) */
+    model?: string;
+    /** Effective safety identifier: `safety_identifier` if sent, else `user` */
+    safety_identifier?: string | null;
+}
 /** Partial frame emitted during generation */
 export interface ImageGenerationPartialImageEvent extends ImageStreamEventBase {
     type: 'image_generation.partial_image';
@@ -300,10 +309,8 @@ export interface ImageGenerationPartialImageEvent extends ImageStreamEventBase {
     partial_image_index: number;
 }
 /** Final image emitted when generation completes */
-export interface ImageGenerationCompletedEvent extends ImageStreamEventBase {
+export interface ImageGenerationCompletedEvent extends ImageStreamEventBase, ImageStreamCompletedFields {
     type: 'image_generation.completed';
-    /** Token usage for the request */
-    usage?: UsageInfo;
 }
 /** Partial frame emitted during an edit */
 export interface ImageEditPartialImageEvent extends ImageStreamEventBase {
@@ -312,10 +319,8 @@ export interface ImageEditPartialImageEvent extends ImageStreamEventBase {
     partial_image_index: number;
 }
 /** Final image emitted when an edit completes */
-export interface ImageEditCompletedEvent extends ImageStreamEventBase {
+export interface ImageEditCompletedEvent extends ImageStreamEventBase, ImageStreamCompletedFields {
     type: 'image_edit.completed';
-    /** Token usage for the request */
-    usage?: UsageInfo;
 }
 /** Any event from a streaming generation request */
 export type ImageGenerationStreamEvent = ImageGenerationPartialImageEvent | ImageGenerationCompletedEvent;
@@ -421,6 +426,11 @@ export interface ModelDeprecation {
     shutdown: string;
     /** Models OpenAI recommends migrating to, in the order its page lists them */
     replacements: ImageModelFamily[];
+    /**
+     * The first of `replacements`.
+     * @deprecated Since 4.0.0; read `replacements` (OpenAI names two for gpt-image-2). Removed in 5.0.0.
+     */
+    replacement: ImageModelFamily;
 }
 /** Result of parameter validation */
 export interface ValidationResult {

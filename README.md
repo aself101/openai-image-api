@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/openai-image-api.svg)](https://www.npmjs.com/package/openai-image-api)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node.js Version](https://img.shields.io/node/v/openai-image-api)](https://nodejs.org)
-[![Tests](https://img.shields.io/badge/tests-330%20passing-brightgreen)](test/)
+[![Tests](https://img.shields.io/badge/tests-340%20passing-brightgreen)](test/)
 
 A Node.js wrapper for the [OpenAI Image API](https://developers.openai.com/api/reference/resources/images) — `/v1/images/generations` and `/v1/images/edits` — for the GPT Image model family: **GPT Image 2.6** (Sunburst, Flare), **GPT Image 2.5** (Sunburst, Flare), and the deprecated **GPT Image 2**. Generate and edit images — including animated GIF and SVG output, markup-guided edits, and edits from Files API ids or URLs — with streaming partial-image delivery, via CLI or programmatic API — and reconcile what those images cost with `openai-img cost`, which joins the organization usage and costs endpoints per day, scope and model.
 
@@ -122,15 +122,15 @@ The Responses API `image_generation` _tool_ (multi-turn conversational editing) 
 
 **Animated GIF** (`output_format: 'gif'`, 2.6 only, needs OpenAI's GIF preview access): `frame_count` 2–16 (default 9), `frame_duration_ms` at least 20 (default 200, rounded to 10 ms). `size` is per frame: `auto` or any multiple-of-16 `WIDTHxHEIGHT`; the model's GIF pixel budget (frames × frame size × `n`) is enforced by the API, not here. No streaming, partial images, mask, or `output_compression`. The guide's table caps `frame_duration_ms` at 2000 while the reference publishes only the minimum; the package enforces the minimum.
 
-**SVG** (`output_format: 'svg'`, 2.6 only, needs project access): `n` must be 1; no streaming, partial images, or `output_compression`. The API renders a reference image (its `quality` and `complexity` apply) and an author model traces it. Pass `svg: { model }` only if your project has SVG model selection; `svg.reasoning.effort` is `none` through `max`. The response carries a separate `svg_usage`. `b64_json` decodes to UTF-8 XML; `saveImages()` writes it as `.svg`.
+**SVG** (`output_format: 'svg'`, 2.6 only, needs project access): `n` must be 1; no streaming, partial images, or `output_compression`. The API renders a reference image (its `quality` and `complexity` apply) and an author model traces it. Pass `svg: { model }` only if your project has SVG model selection, and otherwise omit `svg` entirely — on generations the reference makes `svg.model` required inside the object, so an effort-only `svg` is refused there (edits allow it); `svg.reasoning.effort` is `none` through `max`. The response carries a separate `svg_usage`. `b64_json` decodes to UTF-8 XML; `saveImages()` writes it as `.svg`.
 
-**Markup-guided edits** (2.5 and 2.6): `markup` is a transparent PNG annotation layer, the same width and height as the first input image, marking where the change goes; describe the change in `prompt`. It applies to the first image; further images are references. Not combinable with `mask`. A local markup file that is not a PNG is refused before upload.
+**Markup-guided edits** (2.5 and 2.6): `markup` is a transparent PNG annotation layer, the same width and height as the first input image, marking where the change goes; describe the change in `prompt`. It applies to the first image; further images are references. Not combinable with `mask`. The guide caps the first input image and the markup layer at 16,777,216 pixels each and the markup file at 50 MB; the package does not check the pixel cap (it would mean decoding the image), so an oversized layer comes back as the API's 400. A local markup file that is not a PNG is refused before upload.
 
-**Edit inputs by reference.** `image`, `mask` and `markup` each accept a local path _or_ `{ file_id }` (Files API) _or_ `{ image_url }` (an `https://` URL or a base64 `data:` URL, up to 20,971,520 characters). Local paths are uploaded as multipart; references are sent as JSON and fetched by the API. One request cannot mix the two — OpenAI's edit body is one or the other — so upload local files first, or inline them as `data:` URLs.
+**Edit inputs by reference.** `image`, `mask` and `markup` each accept a local path _or_ `{ file_id }` (Files API) _or_ `{ image_url }` (an `http(s)://` URL or a base64 `data:` URL, up to 20,971,520 characters; markup's reference text says HTTPS, so prefer it). Local paths are uploaded as multipart; references are sent as JSON and fetched by the API. One request cannot mix the two — OpenAI's edit body is one or the other — so upload local files first, or inline them as `data:` URLs.
 
 **`safety_identifier`** replaces `user`, which OpenAI has deprecated on the Image API. `user` is still sent when given, with a one-time warning; a non-empty `safety_identifier` takes precedence over it. Hash a username or email rather than sending it.
 
-**`input_fidelity`** is accepted by no catalogued model: gpt-image-2, 2.5 and 2.6 always process inputs at high fidelity. The API reference documents this for gpt-image-2; the 2.5 behaviour was confirmed against the live API on 2026-09-20. It stays in the request types so a caller who passes it gets a named rejection instead of a silently dropped field.
+**`input_fidelity`** is accepted by no catalogued model: gpt-image-2, 2.5 and 2.6 always process inputs at high fidelity. The API reference documents this for gpt-image-2; the 2.5 behaviour was confirmed against the live API on 2026-09-20; for 2.6 it is assumed from its predecessors, pending `npm run probe:live`. It stays in the request types so a caller who passes it gets a named rejection instead of a silently dropped field.
 
 **Dated snapshots** — `gpt-image-2.5-sunburst-2026-09-08`, `gpt-image-2.5-flare-2026-09-08`, `gpt-image-2-2026-04-21` — are accepted anywhere a model is, via `--model <id>` on the CLI or `model:` in code, and validate with their family's constraints.
 
@@ -351,35 +351,35 @@ openai-img --stream --partial-images 2 --prompt "a cat"
 
 ### Options
 
-| Option                       | Description                                                                                    |
-| ---------------------------- | ---------------------------------------------------------------------------------------------- |
-| `--prompt <text>`            | Text prompt (repeat for batch generation)                                                      |
-| `--image <input>`            | Input image for `--edit` (repeatable): a path, an `https://` or `data:` URL, or `file_id:<id>` |
-| `--mask <input>`             | Mask image for `--edit` (same forms)                                                           |
-| `--markup <input>`           | Markup layer for `--edit` (same forms; 2.5/2.6; not with `--mask`)                             |
-| `--size <size>`              | `WIDTHxHEIGHT` or `auto` (per frame for gif)                                                   |
-| `--quality <q>`              | `auto`, `low`, `medium`, `high`; `xhigh`, `max` on 2.5 and 2.6                                 |
-| `--complexity <level>`       | `low`, `medium`, `high` — 2.6 only (default `high`)                                            |
-| `--n <number>`               | Images per request, 1–10                                                                       |
-| `--background <bg>`          | `auto`, `transparent`, `opaque`                                                                |
-| `--output-format <f>`        | `png`, `jpeg`, `webp`; `gif`, `svg` on 2.6                                                     |
-| `--output-compression <pct>` | 0–100, jpeg/webp only                                                                          |
-| `--frame-count <n>`          | GIF frames, 2–16 (default 9)                                                                   |
-| `--frame-duration-ms <ms>`   | GIF delay per frame, ≥ 20 (default 200)                                                        |
-| `--svg-model <id>`           | SVG author model (only with SVG model selection)                                               |
-| `--svg-effort <level>`       | SVG author reasoning, `none` … `max`                                                           |
-| `--moderation <level>`       | `auto`, `low`                                                                                  |
-| `--input-fidelity <level>`   | `high`, `low` — accepted by no catalogued model                                                |
-| `--stream`                   | Stream the response (not with gif or svg)                                                      |
-| `--partial-images <n>`       | 0–3 partial frames (requires `--stream`)                                                       |
-| `--no-validate`              | Skip the client-side constraint check; accepts any `--model` id                                |
-| `--safety-identifier <id>`   | Stable end-user id for safety monitoring, ≤ 128 chars (hash it)                                |
-| `--user <id>`                | Deprecated by OpenAI; use `--safety-identifier`                                                |
-| `--api-key <key>`            | Override environment key                                                                       |
-| `--output-dir <path>`        | Output directory (default `datasets/openai/<model>`)                                           |
-| `--log-level <level>`        | `DEBUG`, `INFO`, `WARNING`, `ERROR`                                                            |
-| `--dry-run`                  | Validate parameters without calling the API                                                    |
-| `--examples`                 | Show usage examples                                                                            |
+| Option                       | Description                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| `--prompt <text>`            | Text prompt (repeat for batch generation)                                                        |
+| `--image <input>`            | Input image for `--edit` (repeatable): a path, an `http(s)://` or `data:` URL, or `file_id:<id>` |
+| `--mask <input>`             | Mask image for `--edit` (same forms)                                                             |
+| `--markup <input>`           | Markup layer for `--edit` (same forms; 2.5/2.6; not with `--mask`)                               |
+| `--size <size>`              | `WIDTHxHEIGHT` or `auto` (per frame for gif)                                                     |
+| `--quality <q>`              | `auto`, `low`, `medium`, `high`; `xhigh`, `max` on 2.5 and 2.6                                   |
+| `--complexity <level>`       | `low`, `medium`, `high` — 2.6 only (default `high`)                                              |
+| `--n <number>`               | Images per request, 1–10                                                                         |
+| `--background <bg>`          | `auto`, `transparent`, `opaque`                                                                  |
+| `--output-format <f>`        | `png`, `jpeg`, `webp`; `gif`, `svg` on 2.6                                                       |
+| `--output-compression <pct>` | 0–100, jpeg/webp only                                                                            |
+| `--frame-count <n>`          | GIF frames, 2–16 (default 9)                                                                     |
+| `--frame-duration-ms <ms>`   | GIF delay per frame, ≥ 20 (default 200)                                                          |
+| `--svg-model <id>`           | SVG author model (only with SVG model selection)                                                 |
+| `--svg-effort <level>`       | SVG author reasoning, `none` … `max`                                                             |
+| `--moderation <level>`       | `auto`, `low`                                                                                    |
+| `--input-fidelity <level>`   | `high`, `low` — accepted by no catalogued model                                                  |
+| `--stream`                   | Stream the response (not with gif or svg)                                                        |
+| `--partial-images <n>`       | 0–3 partial frames (requires `--stream`)                                                         |
+| `--no-validate`              | Skip the client-side constraint check; accepts any `--model` id                                  |
+| `--safety-identifier <id>`   | Stable end-user id for safety monitoring, ≤ 128 chars (hash it)                                  |
+| `--user <id>`                | Deprecated by OpenAI; use `--safety-identifier`                                                  |
+| `--api-key <key>`            | Override environment key                                                                         |
+| `--output-dir <path>`        | Output directory (default `datasets/openai/<model>`)                                             |
+| `--log-level <level>`        | `DEBUG`, `INFO`, `WARNING`, `ERROR`                                                              |
+| `--dry-run`                  | Validate parameters without calling the API                                                      |
+| `--examples`                 | Show usage examples                                                                              |
 
 A value for `--image`, `--mask` or `--markup` that begins `file_id:` is a Files API id; one that begins `https://`, `http://` or `data:` is a URL. Anything else is a local path; a local file whose name begins with one of those prefixes can be passed as `./<name>`.
 
@@ -648,12 +648,12 @@ Generated images and metadata are organized by model:
 datasets/
 └── openai/
     ├── gpt-image-2.6-flare/
-    │   ├── 2026-09-20_22-37-00_gpt-image-2.6-flare_a_lighthouse_partial_0.png
-    │   ├── 2026-09-20_22-37-00_gpt-image-2.6-flare_a_lighthouse.png
-    │   ├── 2026-09-20_22-37-00_gpt-image-2.6-flare_a_lighthouse_metadata.json
+    │   ├── 2026-12-12_22-37-00_gpt-image-2.6-flare_a_lighthouse_partial_0.png
+    │   ├── 2026-12-12_22-37-00_gpt-image-2.6-flare_a_lighthouse.png
+    │   ├── 2026-12-12_22-37-00_gpt-image-2.6-flare_a_lighthouse_metadata.json
     │   └── ...
     ├── gpt-image-2.6-sunburst/
-    │   └── 2026-09-20_22-38-19_gpt-image-2.6-sunburst-edit_make_the_fox_blue.png
+    │   └── 2026-12-12_22-38-19_gpt-image-2.6-sunburst-edit_make_the_fox_blue.png
     └── gpt-image-2/
         └── ...
 ```
@@ -668,7 +668,7 @@ The metadata sidecar stores the prompt and any `--safety-identifier` / `--user` 
 {
   "model": "gpt-image-2.6-flare",
   "operation": "generate",
-  "timestamp": "2026-09-20T22:37:11.223Z",
+  "timestamp": "2026-12-12T22:37:11.223Z",
   "parameters": {
     "model": "gpt-image-2.6-flare",
     "size": "1024x1024",
@@ -710,7 +710,7 @@ npm run check:reference # diff config against OpenAI's published reference (netw
 npm run probe:live      # ask the live API the questions the docs leave open (network; spends money)
 ```
 
-The suite has 330 tests across seven files:
+The suite has 340 tests across seven files:
 
 - **config** — model catalogue and deprecation table (date, replacements, tense), flexible-size rules (multiples of 16, aspect ratio, pixel bounds), per-model quality gating, `input_fidelity` rejection, 2.6 rules (`complexity`, GIF frame bounds and per-frame size, SVG `n=1` and options, markup scope and mask exclusion, `safety_identifier` length), cross-field rules (transparent needs png/webp, compression needs jpeg/webp), snapshot resolution.
 - **api** — request payloads per model family, generation and edit defaults, deprecation warning once per model, `user` deprecation notice, the new fields in JSON and multipart bodies (`svg[...]` bracket keys), JSON edits by `file_id` / `image_url` (buffered and streamed), path/reference mixing refused, reference shape and URL checks (and what `skipValidation` relaxes), non-PNG markup refused, gif/svg refused on streams, gif/svg `saveImages`, streaming (SSE reassembly across chunk boundaries, event ordering, callback wrapper, error-body recovery from a failed stream, terminal error events), edit pre-flight, `saveImages`, security (HTTPS enforcement, key redaction, production error sanitisation, rate limiting).
@@ -790,7 +790,7 @@ You're editing with gpt-image-2, a 2.5 or a 2.6 model. Drop `--input-fidelity`; 
 
 ### The API accepts something this package rejects
 
-The constraint tables date from 2026-09-20. Pass `--no-validate` / `skipValidation: true` and file an issue with the API's response so the table can be updated.
+The constraint tables date from 2026-09-20, revised for 2.6 on 2026-12-12. Pass `--no-validate` / `skipValidation: true` and file an issue with the API's response so the table can be updated.
 
 ### `openai-img cost` says Authentication failed
 
@@ -821,8 +821,10 @@ Both need access OpenAI grants separately from the model: GIF is in preview per 
 | `gpt-image-1`, `gpt-image-1-mini`, `gpt-image-1.5` removed from the catalogue and types; `--gpt-image-1`, `--gpt-image-15`, `--gpt-image-1-mini` removed | Shut down 2026-10-23 / 2026-12-01; requests already 404 | Use a 2.6 model. An id can still be sent with `skipValidation` / `--no-validate` |
 | Default generation model `gpt-image-2.5-flare` → `gpt-image-2.6-flare`                                                                                   | 2.6 is OpenAI's current generation                      | Pin `model: 'gpt-image-2.5-flare'` (or `--flare-25`) to keep the old model       |
 | Default edit model `gpt-image-2.5-flare` → `gpt-image-2.6-sunburst`                                                                                      | The edits endpoint's own documented default             | Pin a model to keep the old one                                                  |
+| Default output directory follows the default model (`datasets/openai/gpt-image-2.6-*`)                                                                   | as above                                                | Pass `--output-dir` to keep writing into an existing folder                      |
+| `--image` / `--mask` / `--markup` values beginning `file_id:`, `http(s)://` or `data:` are references                                                    | Edits by reference                                      | Pass a local file with such a name as `./<name>`                                 |
 | `--sunburst` / `--flare` → the 2.6 models; `MODELS.sunburst` / `.flare` likewise                                                                         | as above                                                | `--sunburst-25` / `--flare-25`, `MODELS['sunburst-2.5']` / `['flare-2.5']`       |
-| `ModelDeprecation.replacement` → `replacements: ImageModelFamily[]`                                                                                      | OpenAI names two replacements for gpt-image-2           | Read the array                                                                   |
+| `ModelDeprecation.replacements: ImageModelFamily[]` added; `replacement` deprecated (its first element; removed in 5.0.0)                                | OpenAI names two replacements for gpt-image-2           | Read `replacements`                                                              |
 | `EditImageParams.image` / `mask` widen to `EditImageInput` (path or reference)                                                                           | Edits by `file_id` / `image_url`                        | Code that reads these fields back must handle the object form                    |
 | `ImageOutputFormat` gains `gif`, `svg`; `ImageModelConstraints` gains `supportsMarkup` (required), `complexity`, `gif`                                   | 2.6 features                                            | Exhaustive `switch`es over these need the new cases                              |
 | `gpt-image-2` is deprecated (shutdown 2027-02-10)                                                                                                        | OpenAI deprecations page                                | Migrate to 2.6; the API class warns once per instance                            |

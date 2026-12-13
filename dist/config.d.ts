@@ -180,10 +180,13 @@ export declare function validateGifFrameSize(size: string): string[];
  *
  * @param model - The model identifier
  * @param params - Parameters to validate
+ * @param options.streaming - Apply the streaming rules (gif and svg output cannot stream)
  * @returns Validation result with valid flag and errors array
  * @example
  * const { valid, errors } = validateModelParams('gpt-image-2', { size: '2048x1152', quality: 'max' });
  * // valid === false; errors[0] → 'Invalid quality "max" for gpt-image-2. Valid options: auto, low, medium, high'
  */
-export declare function validateModelParams(model: string, params: Partial<GenerateImageParams & EditImageParams & StreamParams>): ValidationResult;
+export declare function validateModelParams(model: string, params: Partial<GenerateImageParams & EditImageParams & StreamParams>, options?: {
+    streaming?: boolean;
+}): ValidationResult;
 //# sourceMappingURL=config.d.ts.map

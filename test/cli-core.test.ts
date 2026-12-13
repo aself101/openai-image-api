@@ -14,6 +14,8 @@ import {
   validateOptions,
   buildJobs,
   parseEditInput,
+  redactDataUrls,
+  persistResult,
   describeError,
   runCli,
   type CLIOptions,
@@ -202,6 +204,53 @@ describe('cli-core', () => {
       expect(() => readOptions({ prompt: ['x'], complexity: 'max' })).toThrow('for --complexity');
       expect(() => readOptions({ prompt: ['x'], svgEffort: 'huge' })).toThrow('for --svg-effort');
       expect(() => readOptions({ prompt: ['x'], outputFormat: 'bmp' })).toThrow('for --output-format');
+    });
+
+    it('should summarise data: URLs before logging or persisting parameters', () => {
+      const big = `data:image/png;base64,${'A'.repeat(5000)}`;
+      const params = {
+        prompt: 'x',
+        image: [{ image_url: big }, { file_id: 'file-1' }, 'local.png'],
+        mask: { image_url: 'https://e.com/m.png' },
+        markup: { image_url: 'DATA:image/webp;base64,AAAA' },
+      };
+      const out = redactDataUrls(params);
+      expect(out.image).toEqual([
+        { image_url: 'data:image/png (5,022 chars, not logged)' },
+        { file_id: 'file-1' },
+        'local.png',
+      ]);
+      expect(out.mask).toEqual({ image_url: 'https://e.com/m.png' });
+      expect(out.markup).toEqual({ image_url: 'data:image/webp (27 chars, not logged)' });
+      expect(JSON.stringify(out)).not.toContain('AAAAAAAA');
+      expect(params.image[0]).toEqual({ image_url: big }); // the request itself is untouched
+    });
+
+    it('should write the redacted parameters into the metadata sidecar', async () => {
+      const fs = await import('fs/promises');
+      const os = await import('os');
+      const pathMod = await import('path');
+      const dir = await fs.mkdtemp(pathMod.join(os.tmpdir(), 'openai-img-sidecar-'));
+      try {
+        const big = `data:image/png;base64,${'B'.repeat(4000)}`;
+        const { metadataPath } = await persistResult(
+          api,
+          { created: 1, data: [{ b64_json: 'AA==' }], model: 'gpt-image-2.6-sunburst' },
+          dir,
+          'gpt-image-2.6-sunburst',
+          'edit',
+          'stem',
+          { image: { image_url: big }, prompt: 'x' },
+          undefined,
+          []
+        );
+        const text = await fs.readFile(metadataPath, 'utf8');
+        expect(text).not.toContain('BBBBBBBB');
+        expect(JSON.parse(text).parameters.image).toEqual({ image_url: 'data:image/png (4,022 chars, not logged)' });
+        expect(JSON.parse(text).response.model).toBe('gpt-image-2.6-sunburst');
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
     });
 
     it('should pass multiple images as an array', () => {

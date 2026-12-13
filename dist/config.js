@@ -97,7 +97,11 @@ export const MODEL_ALIASES = {
  * catalogue in the next major release (gpt-image-1.x went in 4.0.0).
  */
 export const MODEL_DEPRECATIONS = {
-    'gpt-image-2': { shutdown: '2027-02-10', replacements: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'] },
+    'gpt-image-2': {
+        shutdown: '2027-02-10',
+        replacements: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'],
+        replacement: 'gpt-image-2.6-sunburst', // deprecated alias of replacements[0]
+    },
 };
 /**
  * Free-form size rules shared by every catalogued model. The reference's size
@@ -129,8 +133,6 @@ const GPT_IMAGE_BASE = {
     imageFormats: ['png', 'webp', 'jpg', 'jpeg'],
     editMaxImages: 16,
 };
-/** Raster output formats every catalogued model accepts */
-const RASTER_FORMATS = ['png', 'jpeg', 'webp'];
 /** Quality tiers of the Sunburst/Flare generations */
 const EXTENDED_QUALITY = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
 /**
@@ -151,7 +153,7 @@ const GPT_IMAGE_26 = {
     sizes: STANDARD_SIZES,
     flexibleSize: FLEXIBLE_SIZE,
     quality: EXTENDED_QUALITY,
-    outputFormats: [...RASTER_FORMATS, 'gif', 'svg'],
+    outputFormats: [...GPT_IMAGE_BASE.outputFormats, 'gif', 'svg'],
     complexity: ['low', 'medium', 'high'],
     gif: { frameCount: { min: 2, max: 16 }, frameDurationMinMs: 20 },
     supportsMarkup: true,
@@ -409,12 +411,13 @@ function intInRange(value, min, max) {
  *
  * @param model - The model identifier
  * @param params - Parameters to validate
+ * @param options.streaming - Apply the streaming rules (gif and svg output cannot stream)
  * @returns Validation result with valid flag and errors array
  * @example
  * const { valid, errors } = validateModelParams('gpt-image-2', { size: '2048x1152', quality: 'max' });
  * // valid === false; errors[0] → 'Invalid quality "max" for gpt-image-2. Valid options: auto, low, medium, high'
  */
-export function validateModelParams(model, params) {
+export function validateModelParams(model, params, options = {}) {
     const errors = [];
     const constraints = getModelConstraints(model);
     if (!constraints) {
@@ -501,10 +504,12 @@ export function validateModelParams(model, params) {
                 errors.push(`frame_duration_ms must be an integer of at least ${gif.frameDurationMinMs}`);
             }
         }
-        if (params.mask !== undefined)
+        if (params.mask)
             errors.push('GIF output does not support a mask');
         if (params.partial_images !== undefined)
             errors.push('GIF output does not support partial_images');
+        if (options.streaming)
+            errors.push('GIF output does not support streaming');
     }
     else {
         if (params.frame_count !== undefined)
@@ -519,6 +524,8 @@ export function validateModelParams(model, params) {
             errors.push('SVG output requires n=1');
         if (params.partial_images !== undefined)
             errors.push('SVG output does not support partial_images');
+        if (options.streaming)
+            errors.push('SVG output does not support streaming');
     }
     else if (params.svg !== undefined) {
         errors.push('svg options are only valid with output_format "svg"');
@@ -539,12 +546,13 @@ export function validateModelParams(model, params) {
             }
         }
     }
-    // Markup-guided edits
-    if (params.markup !== undefined) {
+    // Markup-guided edits. An empty or null mask/markup is absent, as it was
+    // for mask through 3.x.
+    if (params.markup) {
         if (!constraints.supportsMarkup) {
             errors.push(`markup is not accepted by ${model}; markup-guided edits need a 2.5 or 2.6 model`);
         }
-        if (params.mask !== undefined)
+        if (params.mask)
             errors.push('markup cannot be combined with mask');
     }
     // safety_identifier: at most 128 characters

@@ -77,21 +77,47 @@ it settles are marked [VERIFY live] in `src/config.ts`.
 - `--sunburst` / `--flare` and `MODELS.sunburst` / `MODELS.flare` resolve to
   the 2.6 models; the 2.5 models are `--sunburst-25` / `--flare-25` and
   `MODELS['sunburst-2.5']` / `MODELS['flare-2.5']`.
-- **`gpt-image-2` is deprecated:** shutdown 2027-02-10, replacements
-  `gpt-image-2.6-sunburst` or `gpt-image-2.6-flare` (snapshot
-  `gpt-image-2-2026-04-21` included). `ModelDeprecation.replacement` (one
-  model) is now `replacements` (an array) because OpenAI names two; the notice
-  reads "Migrate to A or B."
-- **`user` is deprecated** by OpenAI in favour of `safety_identifier`. It is
-  still sent; the API class logs a one-time notice per instance (saying it is
-  ignored when `safety_identifier` is also set). `--user` is documented as
-  deprecated.
 - `background: 'transparent'` is refused with any format other than png/webp
   (was: jpeg only), and `output_compression` with any format other than
   jpeg/webp (was: png or unset only) — the reference's rules, applied to the new
   formats.
 - `input_fidelity` stays in the request types although no catalogued model
   accepts it, so passing it is a named rejection, not a silently dropped field.
+- **`ModelDeprecation.replacements`** (an array) is added, because OpenAI
+  names two replacements for gpt-image-2. `replacement` stays as its first
+  element and is deprecated (below).
+- **`EditImageParams.image` / `mask` widen** from paths to `EditImageInput`
+  (path or reference). Code that reads them back must handle the object form.
+  An empty or null `mask` is still treated as absent.
+- `ImageOutputFormat` gains `gif` and `svg`, which also widens
+  `ImageResponse.output_format` and the stream events' `output_format`; they
+  appear only when requested. `ImageModelConstraints` gains `supportsMarkup`
+  (required), `complexity` and `gif`. Exhaustive `switch`es need the new cases.
+- The CLI's default output directory follows the default model
+  (`datasets/openai/gpt-image-2.6-flare`, `…-2.6-sunburst` for `--edit`), so
+  runs without `--output-dir` stop writing into the 2.5 folders.
+- A `--image`, `--mask` or `--markup` value beginning `file_id:`, `http://`,
+  `https://` or `data:` is now read as a reference, not a local path. Pass such
+  a file as `./<name>`.
+- Streamed completions (`generateImageStream`, `generateImageEditStream`) carry
+  the completed event's `model` and `safety_identifier`, as buffered responses
+  do.
+- An `svg` object without `svg.model` is refused on generations (the reference
+  makes `model` required there; on edits it stays optional).
+- `validateModelParams(model, params, { streaming })` takes an optional third
+  argument; with `streaming: true` it refuses gif and svg output, the same rule
+  the API class applies.
+
+### Deprecated
+
+- **`gpt-image-2` is deprecated:** shutdown 2027-02-10, replacements
+  `gpt-image-2.6-sunburst` or `gpt-image-2.6-flare` (snapshot
+  `gpt-image-2-2026-04-21` included). The notice reads "Migrate to A or B."
+- `ModelDeprecation.replacement`: read `replacements`. Removed in 5.0.0.
+- **`user`** is deprecated by OpenAI in favour of `safety_identifier`. It is
+  still sent; the API class logs a one-time notice per instance (saying it is
+  ignored when `safety_identifier` is also set). `--user` is documented as
+  deprecated.
 
 ### Removed
 
@@ -106,7 +132,8 @@ it settles are marked [VERIFY live] in `src/config.ts`.
 ### Fixed
 
 - The CLI printed a deprecation notice twice (its own, then the API class's).
-  It is printed once.
+  It is printed once, and before validation, so a request refused on a
+  deprecated model still names the shutdown and the replacements.
 - `test/cli.test.ts` asserted the future-tense notice for gpt-image-1, so it
   failed once the clock passed 2026-10-23 (it was failing on `main`). The
   notice tests now pin the clock or accept either tense.

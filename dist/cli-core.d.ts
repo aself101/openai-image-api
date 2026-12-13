@@ -82,6 +82,15 @@ export declare function showExamples(): void;
  */
 export declare function resolveModel(options: CLIOptions): ImageModel;
 /**
+ * A copy of request parameters fit to log or persist: every `data:` URL in an
+ * edit input is replaced by its media type and length. A data URL can be 20 MB
+ * of base64 per input; through 3.x parameters held only paths.
+ *
+ * @param params - Request parameters as sent
+ * @returns The same parameters with data URLs summarised
+ */
+export declare function redactDataUrls<T extends object>(params: T): T;
+/**
  * Run exactly the pre-flight a real request would run — key, prompt, constraint
  * table, and for edits every input file opened and header-checked — without
  * sending anything. Through 2.1.1 the dry-run path never validated; through

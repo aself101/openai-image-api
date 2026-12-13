@@ -106,7 +106,12 @@ type EditPlan =
 /** Longest `image_url` the reference accepts (`maxLength` on every reference field) */
 const IMAGE_URL_MAX_LENGTH = 20_971_520;
 
-/** Schemes an `image_url` may use: a fully qualified URL, or a base64 data URL */
+/**
+ * Schemes an `image_url` may use. The reference asks for "a fully qualified URL
+ * or base64-encoded data URL" on image and mask inputs (markup's text says
+ * HTTPS); http is not excluded, so it is not refused here. The API fetches the
+ * URL, not this package.
+ */
 const IMAGE_URL_SCHEMES = new Set(['https:', 'http:', 'data:']);
 
 /**
@@ -138,7 +143,7 @@ function imageUrlError(url: string, label: string): string | null {
     return `${label}.image_url is not a fully qualified URL or data URL`;
   }
   if (!IMAGE_URL_SCHEMES.has(scheme)) {
-    return `${label}.image_url must be an https:// URL or a base64 data: URL (got ${scheme})`;
+    return `${label}.image_url must be an http(s):// URL or a base64 data: URL (got ${scheme})`;
   }
   return null;
 }
@@ -598,10 +603,35 @@ export class OpenAIImageAPI {
     if (complexity) fields.complexity = complexity;
     if (frame_count !== undefined) fields.frame_count = frame_count;
     if (frame_duration_ms !== undefined) fields.frame_duration_ms = frame_duration_ms;
-    if (svg !== undefined) fields.svg = svg;
+    // svg is compacted to the keys actually set, so a JSON body and a multipart
+    // form carry the same thing: multipart cannot express `{}` or a null, and
+    // "when model selection is disabled, omit this object" (reference).
+    const effort = svg?.reasoning?.effort;
+    const compactSvg = {
+      ...(svg?.model !== undefined ? { model: svg.model } : {}),
+      ...(effort !== undefined && effort !== null ? { reasoning: { effort } } : {}),
+    };
+    if (Object.keys(compactSvg).length > 0) fields.svg = compactSvg;
     if (safety_identifier) fields.safety_identifier = safety_identifier;
     if (user) fields.user = user;
     return fields;
+  }
+
+  /**
+   * Append fields to a multipart form, flattening nested objects into bracket
+   * keys (`svg[reasoning][effort]`). The guide names `svg[model]` for multipart;
+   * deeper keys follow the same convention. [VERIFY live: svg[reasoning][effort]]
+   */
+  private _appendFormFields(form: FormData, fields: Record<string, unknown>, prefix?: string): void {
+    for (const [key, value] of Object.entries(fields)) {
+      const name = prefix ? `${prefix}[${key}]` : key;
+      if (value === undefined || value === null) continue;
+      if (typeof value === 'object') {
+        this._appendFormFields(form, value as Record<string, unknown>, name);
+      } else if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        form.append(name, String(value));
+      }
+    }
   }
 
   /**
@@ -655,12 +685,6 @@ export class OpenAIImageAPI {
       output_format,
       output_compression,
       moderation,
-      complexity,
-      frame_count,
-      frame_duration_ms,
-      svg,
-      safety_identifier,
-      user,
       partial_images,
       stream,
     } = params;
@@ -691,15 +715,7 @@ export class OpenAIImageAPI {
     if (output_format) formData.append('output_format', output_format);
     if (output_compression !== undefined) formData.append('output_compression', output_compression.toString());
     if (moderation) formData.append('moderation', moderation);
-    if (complexity) formData.append('complexity', complexity);
-    if (frame_count !== undefined) formData.append('frame_count', frame_count.toString());
-    if (frame_duration_ms !== undefined) formData.append('frame_duration_ms', frame_duration_ms.toString());
-    // Nested fields use bracket keys in multipart: the guide names `svg[model]`;
-    // `svg[reasoning][effort]` follows the same convention. [VERIFY live]
-    if (svg?.model) formData.append('svg[model]', svg.model);
-    if (svg?.reasoning?.effort) formData.append('svg[reasoning][effort]', svg.reasoning.effort);
-    if (safety_identifier) formData.append('safety_identifier', safety_identifier);
-    if (user) formData.append('user', user);
+    this._appendFormFields(formData, this._sharedOptionalFields(params));
     if (stream) {
       formData.append('stream', 'true');
       if (partial_images !== undefined) formData.append('partial_images', partial_images.toString());
@@ -728,11 +744,7 @@ export class OpenAIImageAPI {
       }
       return;
     }
-    const validation = validateModelParams(model, params);
-    if (streaming && (params.output_format === 'gif' || params.output_format === 'svg')) {
-      validation.valid = false;
-      validation.errors.push(`${params.output_format.toUpperCase()} output does not support streaming`);
-    }
+    const validation = validateModelParams(model, params, { streaming });
     if (!validation.valid) {
       const hint =
         validation.errors.length === 1 && validation.errors[0]?.startsWith('Unknown model')
@@ -752,9 +764,20 @@ export class OpenAIImageAPI {
     if (!params.prompt) {
       this._reject('Prompt is required', 'validation_error');
     }
+    // The generations reference makes svg.model required inside the svg
+    // object (on edits it is optional), and the guide says to omit svg without
+    // model selection. An effort-only svg object on a generation is refused.
+    if (!this.skipValidation && params.svg && !params.svg.model) {
+      this._reject(
+        'svg on a generation needs svg.model (SVG model selection); without it, omit svg entirely',
+        'validation_error'
+      );
+    }
 
-    this._validate(model, params, streaming);
+    // Before validation, so a rejected request on a deprecated model still
+    // names the shutdown and the replacements
     this._warnIfDeprecated(model);
+    this._validate(model, params, streaming);
     this._warnIfUserParam(params);
     return model;
   }
@@ -790,8 +813,8 @@ export class OpenAIImageAPI {
     }
 
     const plan = this._planEditInputs(params);
-    this._validate(model, params, streaming);
     this._warnIfDeprecated(model);
+    this._validate(model, params, streaming);
     this._warnIfUserParam(params);
     return { model, plan };
   }
@@ -804,17 +827,21 @@ export class OpenAIImageAPI {
    */
   private _planEditInputs(params: StreamEditImageParams): EditPlan {
     const images: EditImageInput[] = Array.isArray(params.image) ? params.image : [params.image];
+    // An empty or null mask/markup is absent, as mask was through 3.x
+    // (`maskPath ?? null` from a JS caller must not read as an input)
+    const mask = params.mask || undefined;
+    const markup = params.markup || undefined;
     const labelled: [EditImageInput, string][] = images.map((input, i) => [input, `image[${i}]`]);
-    if (params.mask !== undefined) labelled.push([params.mask, 'mask']);
-    if (params.markup !== undefined) labelled.push([params.markup, 'markup']);
+    if (mask) labelled.push([mask, 'mask']);
+    if (markup) labelled.push([markup, 'markup']);
 
     const local = labelled.filter(([input]) => typeof input === 'string');
     if (local.length === labelled.length) {
       return {
         kind: 'multipart',
         images: images as string[],
-        mask: params.mask as string | undefined,
-        markup: params.markup as string | undefined,
+        mask: mask as string | undefined,
+        markup: markup as string | undefined,
       };
     }
     if (local.length > 0) {
@@ -838,8 +865,8 @@ export class OpenAIImageAPI {
     return {
       kind: 'json',
       images: images as ImageReference[],
-      mask: params.mask as ImageReference | undefined,
-      markup: params.markup as ImageReference | undefined,
+      mask: mask as ImageReference | undefined,
+      markup: markup as ImageReference | undefined,
     };
   }
 
@@ -905,6 +932,8 @@ export class OpenAIImageAPI {
     return {
       created: event.created_at,
       data: [{ b64_json: event.b64_json }],
+      model: event.model,
+      safety_identifier: event.safety_identifier,
       usage: event.usage,
       output_format: event.output_format,
       quality: event.quality,

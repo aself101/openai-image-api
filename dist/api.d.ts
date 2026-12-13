@@ -146,6 +146,12 @@ export declare class OpenAIImageAPI {
      */
     private _sharedOptionalFields;
     /**
+     * Append fields to a multipart form, flattening nested objects into bracket
+     * keys (`svg[reasoning][effort]`). The guide names `svg[model]` for multipart;
+     * deeper keys follow the same convention. [VERIFY live: svg[reasoning][effort]]
+     */
+    private _appendFormFields;
+    /**
      * Build the JSON body for an edit whose inputs are references. Same fields
      * as the multipart form; inputs travel as `images` / `mask` / `markup`
      * objects, which is the reference's JSON shape.
