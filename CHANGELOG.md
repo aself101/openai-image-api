@@ -12,6 +12,23 @@ heading at release time.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Numeric constructor options and admin `limit` are checked for finiteness.**
+  Through 4.0.0 a host that computed one of them from an unset env var
+  (`Number(undefined)` is `NaN`) got degraded behaviour with no error:
+  `requestTimeout` of `0` or `NaN` meant **no timeout** (axios's reading of
+  both); `OpenAIAdminAPI` `maxAttempts: NaN` turned retries off
+  (`Math.max(1, NaN)` is `NaN`) and `Infinity` retried without end; a `NaN`
+  `limit` passed the `limit < 1 || limit > max` check (every comparison with
+  `NaN` is false) and went to the API. Now `requestTimeout` must be a finite
+  number ≥ 1, `rateLimitDelay` finite ≥ 0, `maxAttempts` an integer ≥ 1 —
+  otherwise the constructor throws `configuration_error` — and `limit` must
+  be an integer in range (`validation_error`, before any request).
+  **Behaviour change for one accepted input:** `maxAttempts: 0` (and negative
+  values) used to be clamped to 1 silently; it now throws. Not reachable from
+  the CLI, which passes none of these options. Tracker `2de50178`, `8c47954c`.
+
 ## [4.0.0] - 2026-12-13
 
 GPT Image 2.6 (OpenAI changelog 2026-11-04) and the 1.x shutdowns. Breaking; see

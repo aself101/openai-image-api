@@ -29,7 +29,7 @@ import path from 'path';
 import { Readable } from 'stream';
 import { getOpenAIApiKey, BASE_URL, ENDPOINTS, DEFAULT_MODEL, DEFAULT_EDIT_MODEL, validateModelParams, getModelConstraints, getModelDeprecation, deprecationNotice, } from './config.js';
 import { OpenAIImageAPIError, apiErrorBody } from './errors.js';
-import { decodeBase64Image, parseSSEStream, readStreamToString, openValidatedImage, closeValidatedImage, validateOutputPath, assertSafeBaseFilename, getErrorMessage, createPackageLogger, assertHttpsBaseUrl, redactKey, } from './utils.js';
+import { decodeBase64Image, parseSSEStream, readStreamToString, openValidatedImage, closeValidatedImage, validateOutputPath, assertSafeBaseFilename, getErrorMessage, createPackageLogger, assertHttpsBaseUrl, assertNumberOption, redactKey, } from './utils.js';
 export { OpenAIImageAPIError } from './errors.js';
 export { OpenAIAdminAPI } from './admin-api.js';
 export { assessImageCosts } from './cost.js';
@@ -158,6 +158,8 @@ export class OpenAIImageAPI {
         this.logger = createPackageLogger(logLevel);
         try {
             assertHttpsBaseUrl(baseUrl);
+            assertNumberOption('rateLimitDelay', rateLimitDelay, 0);
+            assertNumberOption('requestTimeout', requestTimeout, 1);
         }
         catch (error) {
             throw new OpenAIImageAPIError(getErrorMessage(error), { type: 'configuration_error' });

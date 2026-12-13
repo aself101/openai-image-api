@@ -51,6 +51,7 @@ import {
   getErrorMessage,
   createPackageLogger,
   assertHttpsBaseUrl,
+  assertNumberOption,
   redactKey,
   type ValidatedImage,
 } from './utils.js';
@@ -242,6 +243,8 @@ export class OpenAIImageAPI {
 
     try {
       assertHttpsBaseUrl(baseUrl);
+      assertNumberOption('rateLimitDelay', rateLimitDelay, 0);
+      assertNumberOption('requestTimeout', requestTimeout, 1);
     } catch (error) {
       throw new OpenAIImageAPIError(getErrorMessage(error), { type: 'configuration_error' });
     }

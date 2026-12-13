@@ -21,7 +21,7 @@
 import axios from 'axios';
 import { BASE_URL } from './config.js';
 import { OpenAIImageAPIError, apiErrorBody } from './errors.js';
-import { assertHttpsBaseUrl, createPackageLogger, getErrorMessage, redactKey } from './utils.js';
+import { assertHttpsBaseUrl, assertNumberOption, createPackageLogger, getErrorMessage, redactKey } from './utils.js';
 import { assessImageCosts as assess, } from './cost.js';
 /** Admin API endpoint paths, relative to BASE_URL */
 export const ADMIN_ENDPOINTS = {
@@ -85,6 +85,8 @@ export class OpenAIAdminAPI {
         this.logger = createPackageLogger(logLevel);
         try {
             assertHttpsBaseUrl(baseUrl);
+            assertNumberOption('requestTimeout', requestTimeout, 1);
+            assertNumberOption('maxAttempts', maxAttempts, 1, true);
         }
         catch (error) {
             throw new OpenAIImageAPIError(getErrorMessage(error), { type: 'configuration_error' });
@@ -97,7 +99,7 @@ export class OpenAIAdminAPI {
         this.adminKey = key;
         this.baseUrl = baseUrl;
         this.requestTimeout = requestTimeout;
-        this.maxAttempts = Math.max(1, maxAttempts);
+        this.maxAttempts = maxAttempts;
     }
     /** Translate an axios failure into the package's error vocabulary */
     _throw(error) {
@@ -201,8 +203,8 @@ export class OpenAIAdminAPI {
         const width = query.bucket_width ?? '1d';
         const bounds = USAGE_LIMITS[width];
         const limit = query.limit ?? bounds.max;
-        if (limit < 1 || limit > bounds.max) {
-            throw new OpenAIImageAPIError(`limit for bucket_width ${width} must be 1–${bounds.max}`, {
+        if (!Number.isInteger(limit) || limit < 1 || limit > bounds.max) {
+            throw new OpenAIImageAPIError(`limit for bucket_width ${width} must be an integer 1–${bounds.max}`, {
                 type: 'validation_error',
             });
         }
@@ -257,8 +259,8 @@ export class OpenAIAdminAPI {
      */
     async listCosts(query) {
         const limit = query.limit ?? COSTS_LIMITS['1d'].max;
-        if (limit < 1 || limit > COSTS_LIMITS['1d'].max) {
-            throw new OpenAIImageAPIError(`limit for costs must be 1–${COSTS_LIMITS['1d'].max}`, {
+        if (!Number.isInteger(limit) || limit < 1 || limit > COSTS_LIMITS['1d'].max) {
+            throw new OpenAIImageAPIError(`limit for costs must be an integer 1–${COSTS_LIMITS['1d'].max}`, {
                 type: 'validation_error',
             });
         }

@@ -22,7 +22,7 @@
 import axios, { type AxiosResponse } from 'axios';
 import { BASE_URL } from './config.js';
 import { OpenAIImageAPIError, apiErrorBody } from './errors.js';
-import { assertHttpsBaseUrl, createPackageLogger, getErrorMessage, redactKey } from './utils.js';
+import { assertHttpsBaseUrl, assertNumberOption, createPackageLogger, getErrorMessage, redactKey } from './utils.js';
 import {
   assessImageCosts as assess,
   type CompletionsUsageResult,
@@ -65,7 +65,7 @@ export interface AdminAPIOptions {
   logLevel?: LogLevel;
   /** Per-request timeout in milliseconds (default: 60000) */
   requestTimeout?: number;
-  /** Attempts per page for 429 / 5xx / network failures (default: 4, exponential backoff from 1 s) */
+  /** Attempts per page for 429 / 5xx / network failures: an integer >= 1 (default: 4, exponential backoff from 1 s) */
   maxAttempts?: number;
 }
 
@@ -177,6 +177,8 @@ export class OpenAIAdminAPI {
     this.logger = createPackageLogger(logLevel);
     try {
       assertHttpsBaseUrl(baseUrl);
+      assertNumberOption('requestTimeout', requestTimeout, 1);
+      assertNumberOption('maxAttempts', maxAttempts, 1, true);
     } catch (error) {
       throw new OpenAIImageAPIError(getErrorMessage(error), { type: 'configuration_error' });
     }
@@ -191,7 +193,7 @@ export class OpenAIAdminAPI {
     this.adminKey = key;
     this.baseUrl = baseUrl;
     this.requestTimeout = requestTimeout;
-    this.maxAttempts = Math.max(1, maxAttempts);
+    this.maxAttempts = maxAttempts;
   }
 
   /** Translate an axios failure into the package's error vocabulary */
@@ -310,8 +312,8 @@ export class OpenAIAdminAPI {
     const width = query.bucket_width ?? '1d';
     const bounds = USAGE_LIMITS[width];
     const limit = query.limit ?? bounds.max;
-    if (limit < 1 || limit > bounds.max) {
-      throw new OpenAIImageAPIError(`limit for bucket_width ${width} must be 1–${bounds.max}`, {
+    if (!Number.isInteger(limit) || limit < 1 || limit > bounds.max) {
+      throw new OpenAIImageAPIError(`limit for bucket_width ${width} must be an integer 1–${bounds.max}`, {
         type: 'validation_error',
       });
     }
@@ -375,8 +377,8 @@ export class OpenAIAdminAPI {
    */
   async listCosts(query: CostsQuery): Promise<UsagePage<CostsResult>[]> {
     const limit = query.limit ?? COSTS_LIMITS['1d'].max;
-    if (limit < 1 || limit > COSTS_LIMITS['1d'].max) {
-      throw new OpenAIImageAPIError(`limit for costs must be 1–${COSTS_LIMITS['1d'].max}`, {
+    if (!Number.isInteger(limit) || limit < 1 || limit > COSTS_LIMITS['1d'].max) {
+      throw new OpenAIImageAPIError(`limit for costs must be an integer 1–${COSTS_LIMITS['1d'].max}`, {
         type: 'validation_error',
       });
     }

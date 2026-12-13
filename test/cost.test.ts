@@ -583,6 +583,38 @@ describe('OpenAIAdminAPI', () => {
     );
   });
 
+  it('refuses non-finite and out-of-range numeric options as configuration errors', () => {
+    const bad: Array<Record<string, number>> = [
+      { requestTimeout: 0 },
+      { requestTimeout: NaN },
+      { requestTimeout: Infinity },
+      { maxAttempts: NaN },
+      { maxAttempts: Infinity },
+      { maxAttempts: 0 },
+      { maxAttempts: 2.5 },
+    ];
+    for (const opts of bad) {
+      const err = (() => {
+        try {
+          new OpenAIAdminAPI({ logLevel: 'ERROR', ...opts });
+        } catch (e) {
+          return e as OpenAIImageAPIError;
+        }
+      })();
+      expect(err?.type, `${Object.keys(opts)[0]}=${String(Object.values(opts)[0])}`).toBe('configuration_error');
+    }
+    expect(() => new OpenAIAdminAPI({ logLevel: 'ERROR', requestTimeout: 1, maxAttempts: 1 })).not.toThrow();
+  });
+
+  it('refuses a NaN or fractional limit before any request', async () => {
+    const admin = new OpenAIAdminAPI({ logLevel: 'ERROR' });
+    (axios.get as Mock).mockClear();
+    await expect(admin.listImagesUsage({ start_time: T0, limit: NaN })).rejects.toThrow('integer 1–');
+    await expect(admin.listImagesUsage({ start_time: T0, limit: 1.5 })).rejects.toThrow('integer 1–');
+    await expect(admin.listCosts({ start_time: T0, limit: NaN })).rejects.toThrow('integer 1–180');
+    expect(axios.get).not.toHaveBeenCalled();
+  });
+
   it('bounds limit per bucket width', async () => {
     const admin = new OpenAIAdminAPI({ logLevel: 'ERROR' });
     await expect(admin.listImagesUsage({ start_time: T0, bucket_width: '1h', limit: 169 })).rejects.toThrow('1–168');

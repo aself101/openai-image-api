@@ -111,6 +111,28 @@ export function assertHttpsBaseUrl(baseUrl) {
         throw new Error('API base URL must use HTTPS protocol for security');
     }
 }
+/**
+ * Check a numeric option is a finite number at or above `min` (and an
+ * integer when asked).
+ *
+ * Range checks written as `x < min || x > max` pass NaN, because every
+ * comparison with NaN is false; and axios reads a timeout of 0 (or NaN) as
+ * "no timeout". Through 4.0.0 a host that computed one of these options from
+ * an unset env var got silently degraded behaviour: no timeout, retries off,
+ * or a NaN limit sent to the API. A finite check closes all three.
+ *
+ * @param name - Option name for the message
+ * @param value - The value supplied
+ * @param min - Smallest accepted value
+ * @param integer - Require an integer
+ * @throws Error naming the option and the value
+ */
+export function assertNumberOption(name, value, min, integer = false) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || (integer && !Number.isInteger(value))) {
+        const kind = integer ? 'an integer' : 'a finite number';
+        throw new Error(`${name} must be ${kind} >= ${min}; got ${String(value)}`);
+    }
+}
 /** Redact a secret for logs: last four characters, or nothing for a short one */
 export function redactKey(key) {
     return !key || key.length < 8 ? '[REDACTED]' : `sk-...${key.slice(-4)}`;

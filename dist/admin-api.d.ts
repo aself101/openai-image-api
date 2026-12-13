@@ -62,7 +62,7 @@ export interface AdminAPIOptions {
     logLevel?: LogLevel;
     /** Per-request timeout in milliseconds (default: 60000) */
     requestTimeout?: number;
-    /** Attempts per page for 429 / 5xx / network failures (default: 4, exponential backoff from 1 s) */
+    /** Attempts per page for 429 / 5xx / network failures: an integer >= 1 (default: 4, exponential backoff from 1 s) */
     maxAttempts?: number;
 }
 /** Common query fields for the usage endpoints */

@@ -104,6 +104,29 @@ describe('OpenAIImageAPI', () => {
       const custom = new OpenAIImageAPI({ apiKey: 'sk-test', requestTimeout: 5000 });
       expect(priv(custom).requestTimeout).toBe(5000);
     });
+
+    it('should refuse a non-finite or out-of-range requestTimeout or rateLimitDelay', () => {
+      const bad: Array<Record<string, number>> = [
+        { requestTimeout: 0 },
+        { requestTimeout: NaN },
+        { requestTimeout: -1 },
+        { requestTimeout: Infinity },
+        { rateLimitDelay: NaN },
+        { rateLimitDelay: -1 },
+        { rateLimitDelay: Infinity },
+      ];
+      for (const opts of bad) {
+        const err = (() => {
+          try {
+            new OpenAIImageAPI({ apiKey: 'sk-test', ...opts });
+          } catch (e) {
+            return e as OpenAIImageAPIError;
+          }
+        })();
+        expect(err?.type, `${Object.keys(opts)[0]}=${String(Object.values(opts)[0])}`).toBe('configuration_error');
+      }
+      expect(() => new OpenAIImageAPI({ apiKey: 'sk-test', rateLimitDelay: 0, requestTimeout: 1 })).not.toThrow();
+    });
   });
 
   describe('generateImage', () => {

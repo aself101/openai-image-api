@@ -66,6 +66,23 @@ export declare function createPackageLogger(level: string): Logger;
  * @throws Error With a fixed message the clients wrap into their typed error
  */
 export declare function assertHttpsBaseUrl(baseUrl: string): void;
+/**
+ * Check a numeric option is a finite number at or above `min` (and an
+ * integer when asked).
+ *
+ * Range checks written as `x < min || x > max` pass NaN, because every
+ * comparison with NaN is false; and axios reads a timeout of 0 (or NaN) as
+ * "no timeout". Through 4.0.0 a host that computed one of these options from
+ * an unset env var got silently degraded behaviour: no timeout, retries off,
+ * or a NaN limit sent to the API. A finite check closes all three.
+ *
+ * @param name - Option name for the message
+ * @param value - The value supplied
+ * @param min - Smallest accepted value
+ * @param integer - Require an integer
+ * @throws Error naming the option and the value
+ */
+export declare function assertNumberOption(name: string, value: unknown, min: number, integer?: boolean): void;
 /** Redact a secret for logs: last four characters, or nothing for a short one */
 export declare function redactKey(key: string): string;
 /**
