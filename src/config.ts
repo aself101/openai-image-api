@@ -17,8 +17,10 @@
  *
  * Constraint values below are transcribed from the Image API reference
  * (developers.openai.com/api/reference/resources/images) and the image
- * generation guide as of 2026-09-20. Where the reference is silent the
- * comment says so; do not tighten a constraint the API does not publish.
+ * generation guide as of 2026-09-20, revised for GPT-Image-2.6 on 2026-12-12.
+ * Where the reference is silent the comment says so; do not tighten a
+ * constraint the API does not publish. Where the reference and the guide
+ * disagree, the comment names both and says which one is enforced.
  */
 
 import dotenv from 'dotenv';
@@ -32,6 +34,9 @@ import type {
   ImageModelConstraintsMap,
   ModelDeprecation,
   ValidationResult,
+  ImageOutputFormat,
+  ImageComplexity,
+  SvgReasoningEffort,
   GenerateImageParams,
   EditImageParams,
   StreamParams,
@@ -78,22 +83,29 @@ export const ENDPOINTS = {
 } as const satisfies Record<string, string>;
 
 /**
- * Default model when none is given.
+ * Default model for generation when none is given.
  *
- * Flare is the guide's recommendation for "fast, high-quality everyday image
- * generation"; Sunburst is preferred where editing precision matters. The
- * previous default (`dall-e-2`) was shut down 2026-05-12.
+ * The generations endpoint has no server-side default (the reference says
+ * "Specify a model explicitly"), so this package always sends one. Flare is the
+ * guide's model "for fast iteration"; Sunburst "for detailed visual work".
+ * History: `dall-e-2` until 3.0.0 (shut down 2026-05-12), then
+ * `gpt-image-2.5-flare` until 4.0.0.
  */
-export const DEFAULT_MODEL: ImageModelFamily = 'gpt-image-2.5-flare';
+export const DEFAULT_MODEL: ImageModelFamily = 'gpt-image-2.6-flare';
+
+/**
+ * Default model for edits when none is given: the edits endpoint's own
+ * documented default. Through 3.x edits used DEFAULT_MODEL.
+ */
+export const DEFAULT_EDIT_MODEL: ImageModelFamily = 'gpt-image-2.6-sunburst';
 
 /** CLI-friendly names to canonical model identifiers */
 export const MODELS = {
-  sunburst: 'gpt-image-2.5-sunburst',
-  flare: 'gpt-image-2.5-flare',
+  sunburst: 'gpt-image-2.6-sunburst',
+  flare: 'gpt-image-2.6-flare',
+  'sunburst-2.5': 'gpt-image-2.5-sunburst',
+  'flare-2.5': 'gpt-image-2.5-flare',
   'gpt-image-2': 'gpt-image-2',
-  'gpt-image-1.5': 'gpt-image-1.5',
-  'gpt-image-1': 'gpt-image-1',
-  'gpt-image-1-mini': 'gpt-image-1-mini',
 } as const satisfies Record<string, ImageModelFamily>;
 
 /** Dated snapshots resolved to the family whose constraints they share */
@@ -106,15 +118,20 @@ export const MODEL_ALIASES: Record<string, ImageModelFamily> = {
 /**
  * Announced shutdowns, from developers.openai.com/api/docs/deprecations.
  * Models listed here still work until the date shown; the API class logs a
- * warning the first time each is used.
+ * warning the first time each is used. A model past its date leaves the
+ * catalogue in the next major release (gpt-image-1.x went in 4.0.0).
  */
 export const MODEL_DEPRECATIONS: Partial<Record<ImageModelFamily, ModelDeprecation>> = {
-  'gpt-image-1': { shutdown: '2026-10-23', replacement: 'gpt-image-2' },
-  'gpt-image-1-mini': { shutdown: '2026-12-01', replacement: 'gpt-image-2' },
-  'gpt-image-1.5': { shutdown: '2026-12-01', replacement: 'gpt-image-2' },
+  'gpt-image-2': { shutdown: '2027-02-10', replacements: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'] },
 };
 
-/** Free-form size rules shared by gpt-image-2 and the 2.5 models */
+/**
+ * Free-form size rules shared by every catalogued model. The reference's size
+ * text names gpt-image-2 and the 2.5 models only; the guide states the same
+ * rules for "Sunburst and Flare" across 2.5 and 2.6 and calls only 2.5's
+ * above-1440p sizes experimental. The guide is followed for 2.6.
+ * [VERIFY live: a custom size on each 2.6 model — scripts/probe-live.mjs]
+ */
 const FLEXIBLE_SIZE: FlexibleSizeConstraint = {
   multipleOf: 16,
   maxEdge: 3840,
@@ -127,7 +144,10 @@ const FLEXIBLE_SIZE: FlexibleSizeConstraint = {
 const STANDARD_SIZES = ['1024x1024', '1536x1024', '1024x1536', 'auto'];
 
 /** Constraints common to every GPT Image model */
-const GPT_IMAGE_BASE: Omit<ImageModelConstraints, 'sizes' | 'quality' | 'inputFidelity' | 'flexibleSize'> = {
+const GPT_IMAGE_BASE: Omit<
+  ImageModelConstraints,
+  'sizes' | 'quality' | 'inputFidelity' | 'flexibleSize' | 'supportsMarkup' | 'complexity' | 'gif'
+> = {
   promptMaxLength: 32000,
   n: { min: 1, max: 10 },
   supportsEdit: true,
@@ -141,29 +161,69 @@ const GPT_IMAGE_BASE: Omit<ImageModelConstraints, 'sizes' | 'quality' | 'inputFi
   editMaxImages: 16,
 };
 
+/** Raster output formats every catalogued model accepts */
+const RASTER_FORMATS: ImageOutputFormat[] = ['png', 'jpeg', 'webp'];
+
+/** Quality tiers of the Sunburst/Flare generations */
+const EXTENDED_QUALITY: ImageModelConstraints['quality'] = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+/**
+ * The 2.6 generation: complexity, GIF and SVG output, markup-guided edits
+ * (changelog 2026-11-04; guide "GPT-Image-2.6").
+ *
+ * `xhigh`/`max` quality: the reference's quality text names the 2.5 models
+ * only; the guide says "Sunburst and Flare in GPT-Image-2.6 and GPT-Image-2.5
+ * support xhigh and max". The guide is followed.
+ * [VERIFY live: quality xhigh on each 2.6 model — scripts/probe-live.mjs]
+ *
+ * `complexity` is scoped to 2.6: the guide and changelog introduce it with
+ * 2.6, and the reference does not say which models accept it.
+ * [VERIFY live: complexity on a 2.5 model — scripts/probe-live.mjs]
+ */
+const GPT_IMAGE_26: ImageModelConstraints = {
+  ...GPT_IMAGE_BASE,
+  sizes: STANDARD_SIZES,
+  flexibleSize: FLEXIBLE_SIZE,
+  quality: EXTENDED_QUALITY,
+  outputFormats: [...RASTER_FORMATS, 'gif', 'svg'],
+  complexity: ['low', 'medium', 'high'],
+  gif: { frameCount: { min: 2, max: 16 }, frameDurationMinMs: 20 },
+  supportsMarkup: true,
+  // Rejected by gpt-image-2 (documented) and both 2.5 models (live 400,
+  // 2026-09-20); assumed for their successors.
+  inputFidelity: undefined,
+};
+
 /**
  * Per-family parameter constraints, as published in the API reference.
  * Look up by any accepted identifier through getModelConstraints(), which
  * resolves dated snapshots to their family.
  */
 export const MODEL_CONSTRAINTS: ImageModelConstraintsMap = {
+  'gpt-image-2.6-sunburst': GPT_IMAGE_26,
+  'gpt-image-2.6-flare': GPT_IMAGE_26,
   'gpt-image-2.5-sunburst': {
     ...GPT_IMAGE_BASE,
     sizes: STANDARD_SIZES,
     flexibleSize: FLEXIBLE_SIZE,
-    quality: ['auto', 'low', 'medium', 'high', 'xhigh', 'max'],
+    quality: EXTENDED_QUALITY,
     // The reference lists input_fidelity on /edits without excluding 2.5, but
     // the live API answers 400 "does not support the 'input_fidelity'
     // parameter" for both 2.5 models (verified 2026-09-20). Documented for
     // gpt-image-2 only; the behaviour extends to its successors.
     inputFidelity: undefined,
+    // Changelog 2026-11-04 and the guide: markup works on "supported
+    // GPT-Image-2.5 and GPT-Image-2.6 models"; the reference says "Supports
+    // GPT Image 2.5".
+    supportsMarkup: true,
   },
   'gpt-image-2.5-flare': {
     ...GPT_IMAGE_BASE,
     sizes: STANDARD_SIZES,
     flexibleSize: FLEXIBLE_SIZE,
-    quality: ['auto', 'low', 'medium', 'high', 'xhigh', 'max'],
+    quality: EXTENDED_QUALITY,
     inputFidelity: undefined, // as Sunburst; live-verified 2026-09-20
+    supportsMarkup: true, // as Sunburst
   },
   'gpt-image-2': {
     ...GPT_IMAGE_BASE,
@@ -172,26 +232,23 @@ export const MODEL_CONSTRAINTS: ImageModelConstraintsMap = {
     quality: ['auto', 'low', 'medium', 'high'],
     // "For gpt-image-2, omit this parameter; the API doesn't allow changing it"
     inputFidelity: undefined,
-  },
-  'gpt-image-1.5': {
-    ...GPT_IMAGE_BASE,
-    sizes: STANDARD_SIZES,
-    quality: ['auto', 'low', 'medium', 'high'],
-    inputFidelity: ['high', 'low'],
-  },
-  'gpt-image-1': {
-    ...GPT_IMAGE_BASE,
-    sizes: STANDARD_SIZES,
-    quality: ['auto', 'low', 'medium', 'high'],
-    inputFidelity: ['high', 'low'],
-  },
-  'gpt-image-1-mini': {
-    ...GPT_IMAGE_BASE,
-    sizes: STANDARD_SIZES,
-    quality: ['auto', 'low', 'medium', 'high'],
-    inputFidelity: ['high', 'low'],
+    supportsMarkup: false,
   },
 };
+
+/** SVG author reasoning efforts the reference enumerates */
+export const SVG_REASONING_EFFORTS: readonly SvgReasoningEffort[] = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+];
+
+/** Longest `safety_identifier` the API accepts */
+export const SAFETY_IDENTIFIER_MAX_LENGTH = 128;
 
 /**
  * Retrieve OpenAI API key from environment variables or CLI flag.
@@ -316,7 +373,7 @@ export function deprecationNotice(model: string, deprecation: ModelDeprecation, 
   const shutdown = new Date(`${deprecation.shutdown}T00:00:00Z`);
   const verb =
     now >= shutdown ? 'was removed from the OpenAI API on' : 'is scheduled for removal from the OpenAI API on';
-  return `Model ${model} ${verb} ${deprecation.shutdown}. Migrate to ${deprecation.replacement}.`;
+  return `Model ${model} ${verb} ${deprecation.shutdown}. Migrate to ${deprecation.replacements.join(' or ')}.`;
 }
 
 /**
@@ -381,6 +438,30 @@ export function validateFlexibleSize(size: string, rule: FlexibleSizeConstraint)
 }
 
 /**
+ * Validate a per-frame GIF size. The guide documents only `auto` or a
+ * `WIDTHxHEIGHT` with positive multiple-of-16 edges; the model's GIF pixel
+ * budget (frames x frame size x n) is unpublished and left to the API.
+ *
+ * @param size - The requested frame size
+ * @returns Error messages; empty when the size is acceptable
+ */
+export function validateGifFrameSize(size: string): string[] {
+  if (size === 'auto') return [];
+  const match = /^(\d+)x(\d+)$/.exec(size);
+  const width = match ? parseInt(match[1] ?? '', 10) : NaN;
+  const height = match ? parseInt(match[2] ?? '', 10) : NaN;
+  if (!(width > 0 && height > 0 && width % 16 === 0 && height % 16 === 0)) {
+    return [`GIF frame size "${size}" must be "auto" or WIDTHxHEIGHT with both edges positive multiples of 16`];
+  }
+  return [];
+}
+
+/** Whether a value is an integer in [min, max] */
+function intInRange(value: number, min: number, max: number): boolean {
+  return Number.isInteger(value) && value >= min && value <= max;
+}
+
+/**
  * Validate parameters for a specific model.
  *
  * Accepts generation, edit, and streaming parameter shapes; fields a shape does
@@ -412,8 +493,13 @@ export function validateModelParams(
     errors.push(`Prompt exceeds maximum length of ${constraints.promptMaxLength} characters for ${model}`);
   }
 
-  // Validate size: enumerated list first, then free-form rules where permitted
-  if (params.size && !constraints.sizes.includes(params.size)) {
+  const format: ImageOutputFormat | undefined = params.output_format;
+
+  // Validate size. A GIF size is per frame and follows its own rule; otherwise
+  // the enumerated list first, then free-form rules where permitted.
+  if (params.size && format === 'gif') {
+    errors.push(...validateGifFrameSize(params.size));
+  } else if (params.size && !constraints.sizes.includes(params.size)) {
     if (constraints.flexibleSize) {
       errors.push(...validateFlexibleSize(params.size, constraints.flexibleSize));
     } else {
@@ -448,8 +534,9 @@ export function validateModelParams(
     );
   }
 
-  // Transparent backgrounds are only encodable as png or webp
-  if (params.background === 'transparent' && params.output_format === 'jpeg') {
+  // "When using transparent, set the output format to png or webp" (reference).
+  // An unspecified format is png, the default.
+  if (params.background === 'transparent' && format && format !== 'png' && format !== 'webp') {
     errors.push('background "transparent" requires output_format "png" or "webp"');
   }
 
@@ -459,10 +546,89 @@ export function validateModelParams(
     if (params.output_compression < min || params.output_compression > max) {
       errors.push(`output_compression must be between ${min} and ${max}`);
     }
-    // The reference scopes this parameter to webp/jpeg. png is the default, so
-    // an unspecified format with compression set is also a png request.
-    if (!params.output_format || params.output_format === 'png') {
+    // The reference scopes this parameter to webp/jpeg, and GIF and SVG output
+    // refuse it by name. png is the default, so an unspecified format with
+    // compression set is also a png request.
+    if (format !== 'jpeg' && format !== 'webp') {
       errors.push('output_compression requires output_format "jpeg" or "webp"');
+    }
+  }
+
+  // Validate complexity
+  if (params.complexity !== undefined) {
+    const allowed: ImageComplexity[] | undefined = constraints.complexity;
+    if (!allowed) {
+      errors.push(`complexity is not accepted by ${model}; it is a GPT-Image-2.6 parameter`);
+    } else if (!allowed.includes(params.complexity)) {
+      errors.push(`Invalid complexity "${params.complexity}" for ${model}. Valid options: ${allowed.join(', ')}`);
+    }
+  }
+
+  // GIF output: frame fields only with gif; gif refuses masks and partial
+  // images (streaming itself is refused by the API class, which knows the mode)
+  if (format === 'gif') {
+    const gif = constraints.gif;
+    if (gif && params.frame_count !== undefined) {
+      const { min, max } = gif.frameCount;
+      if (!intInRange(params.frame_count, min, max)) {
+        errors.push(`frame_count must be an integer between ${min} and ${max}`);
+      }
+    }
+    if (gif && params.frame_duration_ms !== undefined) {
+      if (!Number.isInteger(params.frame_duration_ms) || params.frame_duration_ms < gif.frameDurationMinMs) {
+        errors.push(`frame_duration_ms must be an integer of at least ${gif.frameDurationMinMs}`);
+      }
+    }
+    if (params.mask !== undefined) errors.push('GIF output does not support a mask');
+    if (params.partial_images !== undefined) errors.push('GIF output does not support partial_images');
+  } else {
+    if (params.frame_count !== undefined) errors.push('frame_count is only valid with output_format "gif"');
+    if (params.frame_duration_ms !== undefined) {
+      errors.push('frame_duration_ms is only valid with output_format "gif"');
+    }
+  }
+
+  // SVG output: one image, no partial images; the svg object only with svg
+  if (format === 'svg') {
+    if (params.n !== undefined && params.n !== 1) errors.push('SVG output requires n=1');
+    if (params.partial_images !== undefined) errors.push('SVG output does not support partial_images');
+  } else if (params.svg !== undefined) {
+    errors.push('svg options are only valid with output_format "svg"');
+  }
+  if (params.svg !== undefined) {
+    const svg: unknown = params.svg;
+    if (typeof svg !== 'object' || svg === null) {
+      errors.push('svg must be an object { model?, reasoning? }');
+    } else {
+      const { model: author, reasoning } = params.svg;
+      if (author !== undefined && (typeof author !== 'string' || author.length === 0)) {
+        errors.push('svg.model must be a non-empty string');
+      }
+      const effort = reasoning?.effort;
+      if (effort !== undefined && effort !== null && !SVG_REASONING_EFFORTS.includes(effort)) {
+        errors.push(
+          `Invalid svg.reasoning.effort "${String(effort)}". Valid options: ${SVG_REASONING_EFFORTS.join(', ')}`
+        );
+      }
+    }
+  }
+
+  // Markup-guided edits
+  if (params.markup !== undefined) {
+    if (!constraints.supportsMarkup) {
+      errors.push(`markup is not accepted by ${model}; markup-guided edits need a 2.5 or 2.6 model`);
+    }
+    if (params.mask !== undefined) errors.push('markup cannot be combined with mask');
+  }
+
+  // safety_identifier: at most 128 characters
+  if (params.safety_identifier !== undefined) {
+    if (typeof params.safety_identifier !== 'string') {
+      errors.push('safety_identifier must be a string');
+    } else if (params.safety_identifier.length > SAFETY_IDENTIFIER_MAX_LENGTH) {
+      errors.push(
+        `safety_identifier is ${params.safety_identifier.length} characters; the limit is ${SAFETY_IDENTIFIER_MAX_LENGTH}`
+      );
     }
   }
 

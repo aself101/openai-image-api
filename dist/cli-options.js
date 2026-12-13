@@ -10,7 +10,9 @@ export const LOG_LEVELS = ['DEBUG', 'INFO', 'WARNING', 'ERROR'];
 export const QUALITIES = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
 export const BACKGROUNDS = ['auto', 'transparent', 'opaque'];
 export const MODERATIONS = ['auto', 'low'];
-export const OUTPUT_FORMATS = ['png', 'jpeg', 'webp'];
+export const OUTPUT_FORMATS = ['png', 'jpeg', 'webp', 'gif', 'svg'];
+export const COMPLEXITIES = ['low', 'medium', 'high'];
+export const SVG_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 export const INPUT_FIDELITIES = ['high', 'low'];
 /** Render an arbitrary flag value for an error message without '[object Object]' */
 export function describeValue(value) {
@@ -34,8 +36,8 @@ export function describeValue(value) {
  *
  * Commander hands back untyped strings; casting them to the literal unions the
  * API expects would let `--quality bogus` type-check. Membership is checked
- * here so the value is genuinely narrowed. Per-model rules (e.g. `max` only on
- * 2.5) are still enforced by validateModelParams downstream.
+ * here so the value is genuinely narrowed. Per-model rules (e.g. `gif` only on
+ * 2.6) are still enforced by validateModelParams downstream.
  */
 export function oneOf(value, allowed, flag) {
     if (value === undefined)

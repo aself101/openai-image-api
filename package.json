@@ -1,7 +1,7 @@
 {
   "name": "openai-image-api",
   "version": "3.1.0",
-  "description": "Generate and edit images through the OpenAI Image API — GPT Image 2.5 (Sunburst, Flare), GPT Image 2 and 1.x — with streaming partial images, an organization image-cost assessment, a CLI, and TypeScript types",
+  "description": "Generate and edit images through the OpenAI Image API — GPT Image 2.6 and 2.5 (Sunburst, Flare) and GPT Image 2 — with GIF and SVG output, markup-guided edits, edits by file id or URL, streaming partial images, an organization image-cost assessment, a CLI, and TypeScript types",
   "main": "dist/api.js",
   "types": "dist/api.d.ts",
   "type": "module",
@@ -68,16 +68,19 @@
     "test": "vitest run",
     "test:watch": "vitest watch",
     "test:ui": "vitest --ui",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "probe:live": "node scripts/probe-live.mjs"
   },
   "keywords": [
     "openai",
     "gpt-image",
     "gpt-image-2",
+    "gpt-image-2.6",
+    "gpt-image-2.6-sunburst",
+    "gpt-image-2.6-flare",
     "gpt-image-2.5",
     "gpt-image-2.5-sunburst",
     "gpt-image-2.5-flare",
-    "gpt-image-1.5",
     "image-generation",
     "ai-image",
     "text-to-image",
@@ -88,7 +91,9 @@
     "typescript",
     "cost-assessment",
     "usage-api",
-    "admin-api"
+    "admin-api",
+    "animated-gif",
+    "svg"
   ],
   "author": "img-gen Contributors",
   "license": "MIT",

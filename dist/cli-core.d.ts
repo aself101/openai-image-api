@@ -6,20 +6,23 @@
  * bin entry that wires those two in.
  *
  * Command-line tool for generating and editing images with OpenAI's GPT Image
- * models (gpt-image-2.5-sunburst, gpt-image-2.5-flare, gpt-image-2, and the
- * deprecated gpt-image-1.5 / gpt-image-1 / gpt-image-1-mini).
+ * models (gpt-image-2.6-sunburst, gpt-image-2.6-flare, gpt-image-2.5-sunburst,
+ * gpt-image-2.5-flare, and gpt-image-2, deprecated).
  *
  * Usage:
- *   openai-img --prompt "a cat"                              # default: gpt-image-2.5-flare
- *   openai-img --sunburst --prompt "a cat" --quality max
- *   openai-img --gpt-image-2 --prompt "a poster" --size 2048x1152
- *   openai-img --edit --image photo.png --prompt "add a hat"
+ *   openai-img --prompt "a cat"                              # default: gpt-image-2.6-flare
+ *   openai-img --sunburst --prompt "a cat" --quality high --complexity low
+ *   openai-img --prompt "a lantern swaying" --output-format gif --frame-count 9
+ *   openai-img --prompt "a bakery logo" --output-format svg
+ *   openai-img --edit --image photo.png --prompt "add a hat"  # edits default: gpt-image-2.6-sunburst
+ *   openai-img --edit --image kitchen.webp --markup circle.png --prompt "make the circled vase blue"
+ *   openai-img --edit --image file_id:file-abc123 --prompt "add snow"
  *   openai-img --stream --partial-images 2 --prompt "a river of feathers"
  *   openai-img --model gpt-image-2.5-flare-2026-09-08 --prompt "pinned snapshot"
  */
 import { Command } from 'commander';
 import { OpenAIImageAPI } from './api.js';
-import type { ImageModel, ImageQuality, ImageBackground, ImageOutputFormat, ImageModeration, InputFidelity, LogLevel, ImagePartialImageEvent, ImageResponse, StreamImageParams, StreamEditImageParams } from './types.js';
+import type { ImageModel, ImageQuality, ImageBackground, ImageOutputFormat, ImageModeration, InputFidelity, ImageComplexity, SvgReasoningEffort, EditImageInput, LogLevel, ImagePartialImageEvent, ImageResponse, StreamImageParams, StreamEditImageParams } from './types.js';
 /**
  * Format an error for the terminal. When the message was sanitized
  * (NODE_ENV=production) the API's own reason is still on apiMessage; a CI
@@ -31,10 +34,9 @@ export interface CLIOptions {
     model?: string;
     sunburst?: boolean;
     flare?: boolean;
+    sunburst25?: boolean;
+    flare25?: boolean;
     gptImage2?: boolean;
-    gptImage15?: boolean;
-    gptImage1?: boolean;
-    gptImage1Mini?: boolean;
     edit?: boolean;
     stream?: boolean;
     partialImages?: number;
@@ -43,15 +45,23 @@ export interface CLIOptions {
     prompt: string[];
     image: string[];
     mask?: string;
+    markup?: string;
     size?: string;
     quality?: ImageQuality;
     n?: number;
+    /** @deprecated by OpenAI; prefer safetyIdentifier */
     user?: string;
+    safetyIdentifier?: string;
     background?: ImageBackground;
     moderation?: ImageModeration;
     outputFormat?: ImageOutputFormat;
     outputCompression?: number;
     inputFidelity?: InputFidelity;
+    complexity?: ImageComplexity;
+    frameCount?: number;
+    frameDurationMs?: number;
+    svgModel?: string;
+    svgEffort?: SvgReasoningEffort;
     apiKey?: string;
     outputDir?: string;
     logLevel: LogLevel;
@@ -67,7 +77,8 @@ export declare function readOptions(raw: Record<string, unknown>): CLIOptions;
  */
 export declare function showExamples(): void;
 /**
- * Resolve the model from flags. `--model` wins over shortcut flags.
+ * Resolve the model from flags. `--model` wins over shortcut flags. With no
+ * flag, generation uses DEFAULT_MODEL and --edit uses DEFAULT_EDIT_MODEL.
  */
 export declare function resolveModel(options: CLIOptions): ImageModel;
 /**
@@ -144,6 +155,18 @@ export declare function validateOptions(options: CLIOptions): {
  * traversal; the default is `<OPENAI_OUTPUT_DIR|datasets/openai>/<model>`.
  */
 export declare function resolveOutputDir(options: CLIOptions, model: ImageModel): Promise<string>;
+/** Prefix that marks an --image/--mask/--markup value as a Files API id */
+export declare const FILE_ID_PREFIX = "file_id:";
+/**
+ * Read one --image/--mask/--markup value: `file_id:<id>` is a Files API
+ * reference; a value beginning `https://`, `http://` or `data:` is a URL
+ * reference; anything else is a local path. A local file whose name really
+ * starts with one of those prefixes can be passed as `./<name>`.
+ *
+ * @param value - The flag value
+ * @returns A path or a reference
+ */
+export declare function parseEditInput(value: string): EditImageInput;
 /**
  * Turn parsed options into one job per prompt. Edits take the first prompt
  * only; generation batches over every prompt.

@@ -2,13 +2,14 @@
  * OpenAI Image API Wrapper
  *
  * Main API wrapper class for interacting with OpenAI's Image API using the
- * GPT Image model family (gpt-image-2.5-sunburst, gpt-image-2.5-flare,
- * gpt-image-2, and the deprecated gpt-image-1.5 / gpt-image-1 / gpt-image-1-mini).
+ * GPT Image model family (gpt-image-2.6-sunburst, gpt-image-2.6-flare,
+ * gpt-image-2.5-sunburst, gpt-image-2.5-flare, and gpt-image-2).
  *
  * All generation methods follow a consistent pattern:
  * 1. Verify API key is set
  * 2. Validate parameters against the model's published constraints
- * 3. Build request payload (JSON for generations, multipart for edits)
+ * 3. Build request payload (JSON for generations; for edits, multipart when
+ *    the inputs are local files, JSON when they are file ids or URLs)
  * 4. Submit request — buffered, or streamed as Server-Sent Events
  * 5. Return response with base64 image data
  *
@@ -16,7 +17,7 @@
  * const api = new OpenAIImageAPI();
  * const result = await api.generateImage({
  *   prompt: 'a cat',
- *   model: 'gpt-image-2.5-flare',
+ *   model: 'gpt-image-2.6-flare',
  *   size: '1536x1024',
  *   quality: 'high',
  * });
@@ -50,6 +51,8 @@ export declare class OpenAIImageAPI {
     private rateLimitQueue;
     /** Models already warned about, so a batch does not repeat the notice */
     private deprecationWarned;
+    /** Whether the `user` deprecation notice has been logged on this instance */
+    private userParamWarned;
     /**
      * Initialize OpenAIImageAPI instance.
      *
@@ -80,6 +83,12 @@ export declare class OpenAIImageAPI {
      * Log a one-time warning when a model with an announced shutdown is used.
      */
     private _warnIfDeprecated;
+    /**
+     * Log a one-time notice when the deprecated `user` parameter is sent. It is
+     * still sent: the API keeps accepting it and falls back to it when
+     * `safety_identifier` is empty.
+     */
+    private _warnIfUserParam;
     /**
      * Sanitize error message for production use.
      *
@@ -132,13 +141,24 @@ export declare class OpenAIImageAPI {
      */
     private _buildGeneratePayload;
     /**
+     * The 2.6-era optional fields, shared by the generation payload and the JSON
+     * edit payload: present when set, absent otherwise.
+     */
+    private _sharedOptionalFields;
+    /**
+     * Build the JSON body for an edit whose inputs are references. Same fields
+     * as the multipart form; inputs travel as `images` / `mask` / `markup`
+     * objects, which is the reference's JSON shape.
+     */
+    private _buildEditJson;
+    /**
      * Build the multipart form for an edit request from inputs already opened
      * and validated. Each part streams from the validated handle (the same
      * descriptor whose header was checked), with an explicit filename, content
      * type and length so form-data derives nothing from the path.
      *
      * Images are appended under `image[]` for every GPT Image model — the
-     * reference's own curl examples use that key with gpt-image-1.5.
+     * reference's own curl examples use that key with gpt-image-2.6-flare.
      */
     private _buildEditForm;
     /** Throw a client-side rejection in the package's error vocabulary */
@@ -154,16 +174,30 @@ export declare class OpenAIImageAPI {
     private _prepareGenerate;
     /**
      * Shared pre-flight for edit requests: parameter checks only, no filesystem.
+     * Returns the model and how the inputs will travel.
      */
     private _prepareEdit;
     /**
-     * Open and validate every input file for an edit. Called after the rate-limit
-     * sleep so descriptors are not held across it. On any failure every handle
-     * opened so far is closed before the error propagates.
+     * Decide the body form from the inputs and check each reference's shape.
+     * Shape and mixing are checked even under skipValidation: without them the
+     * package cannot build a body at all. The URL rules (scheme, length) are the
+     * API's, so skipValidation leaves those to the API.
+     */
+    private _planEditInputs;
+    /**
+     * Open and validate every input file for a multipart edit. Called after the
+     * rate-limit sleep so descriptors are not held across it. On any failure
+     * every handle opened so far is closed before the error propagates. The
+     * markup layer must be a PNG (it carries the transparency the API reads).
      */
     private _openEditInputs;
     /** Release every handle an edit opened; harmless when streams already closed them */
     private _closeEditInputs;
+    /**
+     * Build an edit's request body. Multipart opens the input files (the caller
+     * must close them, via the returned inputs); JSON opens nothing.
+     */
+    private _editBody;
     /**
      * Convert a terminal stream event into the buffered response shape, so
      * streaming and non-streaming callers can share `saveImages`.
@@ -172,8 +206,9 @@ export declare class OpenAIImageAPI {
     /**
      * Run every check a real request would run, without sending it: API key
      * present, prompt present, parameters against the model's constraints (unless
-     * skipValidation), and for edits every input file opened, size- and
-     * header-checked, then closed. Rejects with the same OpenAIImageAPIError the
+     * skipValidation), and for edits every local input file opened, size- and
+     * header-checked, then closed (references are shape-checked; the API fetches
+     * them, so their contents are not). Rejects with the same OpenAIImageAPIError the
      * request would have. The CLI's --dry-run is this method.
      *
      * @param params - Generation or edit parameters
@@ -196,7 +231,7 @@ export declare class OpenAIImageAPI {
      * @example
      * const result = await api.generateImage({
      *   prompt: 'a lighthouse in a storm',
-     *   model: 'gpt-image-2.5-sunburst',
+     *   model: 'gpt-image-2.6-sunburst',
      *   size: '1536x1024',
      *   quality: 'high',
      *   output_format: 'webp',
@@ -246,21 +281,27 @@ export declare class OpenAIImageAPI {
     /**
      * Edit image(s) with prompt.
      *
-     * Every input file is opened, size- and header-checked before upload, and
-     * uploaded from that same open handle.
+     * Local input files are opened, size- and header-checked before upload, and
+     * uploaded from that same open handle (multipart). `{ file_id }` /
+     * `{ image_url }` references are sent as JSON and fetched by the API.
      *
      * @param params - Edit parameters
      * @returns Edit response with base64 image data
      * @throws OpenAIImageAPIError With `type: 'input_error'` when an input file is
-     *   missing, too large or not a PNG/JPEG/WebP; `'validation_error'` for a
-     *   parameter the model rejects; or `status`/`code` from the API
+     *   missing, too large or not a PNG/JPEG/WebP (markup: not a PNG);
+     *   `'validation_error'` for a parameter the model rejects or inputs that mix
+     *   paths and references; or `status`/`code` from the API
      * @example
      * const result = await api.generateImageEdit({
      *   image: ['lotion.png', 'soap.png'],
      *   mask: 'basket-mask.png',
      *   prompt: 'arrange these in a gift basket',
-     *   model: 'gpt-image-2.5-sunburst',
+     *   model: 'gpt-image-2.6-sunburst',
      * });
+     * // Markup-guided edit: circle the target in a transparent PNG overlay
+     * await api.generateImageEdit({ image: 'kitchen.webp', markup: 'circle.png', prompt: 'make the circled vase blue' });
+     * // Inputs already in the Files API, or at a URL
+     * await api.generateImageEdit({ image: [{ file_id: 'file-abc123' }], prompt: 'add snow' });
      */
     generateImageEdit(params: EditImageParams): Promise<ImageResponse>;
     /**
@@ -306,8 +347,8 @@ export declare class OpenAIImageAPI {
      * @param response - API response object
      * @param outputDir - Directory to save images (created if missing)
      * @param baseFilename - Base filename (without extension); one path component
-     * @param format - Image format (png, jpeg, webp). Defaults to the response's
-     *   `output_format`, then png.
+     * @param format - File extension (png, jpeg, webp, gif, svg). Defaults to the
+     *   response's `output_format`, then png. SVG output is UTF-8 XML once decoded.
      * @returns Array of saved file paths
      * @throws Error If outputDir contains a `..` segment or baseFilename is not a single component
      * @example

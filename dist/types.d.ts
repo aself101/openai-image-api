@@ -9,34 +9,84 @@
  *   The `/v1/images/variations` endpoint only ever accepted `dall-e-2`, so it
  *   is gone with them; likewise `response_format`, `style`, and URL responses.
  * - The Videos API (Sora 2) shuts down 2026-09-24 and is not modelled.
- * - `gpt-image-1`, `gpt-image-1-mini`, and `gpt-image-1.5` have announced
- *   shutdown dates (see MODEL_DEPRECATIONS in config.ts) and remain supported
- *   until then.
+ *
+ * Scope decisions recorded here (4.0.0, 2026-12-12):
+ * - `gpt-image-1` (shut down 2026-10-23), `gpt-image-1-mini` and
+ *   `gpt-image-1.5` (both 2026-12-01) are no longer modelled, on the DALL-E
+ *   precedent: a shut-down model leaves the catalogue in the next major. An id
+ *   the catalogue does not know can still be sent with `skipValidation`.
+ * - `input_fidelity` stays in the request types although no catalogued model
+ *   accepts it, so a caller who passes it gets a named client-side rejection
+ *   rather than having it silently dropped.
+ * - The Responses API image tool and the Videos API stay out of scope.
  */
 import type { Logger } from 'winston';
 /**
  * Canonical GPT Image model families. Constraints are keyed by family; dated
  * snapshots resolve to their family via MODEL_ALIASES.
  */
-export type ImageModelFamily = 'gpt-image-2.5-sunburst' | 'gpt-image-2.5-flare' | 'gpt-image-2' | 'gpt-image-1.5' | 'gpt-image-1' | 'gpt-image-1-mini';
+export type ImageModelFamily = 'gpt-image-2.6-sunburst' | 'gpt-image-2.6-flare' | 'gpt-image-2.5-sunburst' | 'gpt-image-2.5-flare' | 'gpt-image-2';
 /** Dated model snapshots accepted by the API. */
 export type ImageModelSnapshot = 'gpt-image-2.5-sunburst-2026-09-08' | 'gpt-image-2.5-flare-2026-09-08' | 'gpt-image-2-2026-04-21';
 /** Any model identifier this package will send to the API. */
 export type ImageModel = ImageModelFamily | ImageModelSnapshot;
 /** Log level options */
 export type LogLevel = 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR';
-/** Rendering quality. `xhigh` and `max` are accepted only by the 2.5 models. */
+/** Rendering quality. `xhigh` and `max` are accepted only by the 2.5 and 2.6 models. */
 export type ImageQuality = 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 /** Background handling. `transparent` requires `png` or `webp` output. */
 export type ImageBackground = 'auto' | 'transparent' | 'opaque';
-/** Encoded output format */
-export type ImageOutputFormat = 'png' | 'jpeg' | 'webp';
+/**
+ * Encoded output format. `gif` (animated) and `svg` (vector) are accepted only
+ * by the 2.6 models, and each needs access OpenAI grants separately (the GIF
+ * preview; SVG project access). Both arrive base64-encoded in `b64_json` like
+ * raster output; decode and save with the matching extension.
+ */
+export type ImageOutputFormat = 'png' | 'jpeg' | 'webp' | 'gif' | 'svg';
+/**
+ * How much computation the model spends planning the image, independently of
+ * rendering `quality`. Accepted by the 2.6 models; they default to `high`.
+ */
+export type ImageComplexity = 'low' | 'medium' | 'high';
+/** Reasoning effort for the model that authors SVG output */
+export type SvgReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+/**
+ * SVG authoring options, valid only with `output_format: 'svg'`.
+ *
+ * Supply `model` only when your project has SVG model selection enabled;
+ * otherwise omit the whole object. The top-level `model` still selects the
+ * image model that renders the reference image the SVG is traced from.
+ */
+export interface SvgOptions {
+    /** Author model id (requires SVG model selection on the project) */
+    model?: string;
+    /** Reasoning settings for the author; omitted uses the author model's default */
+    reasoning?: {
+        effort?: SvgReasoningEffort;
+    } | null;
+}
+/**
+ * An edit input that is not a local file: an image already uploaded to the
+ * Files API, or a URL (HTTPS, or a base64 `data:` URL). Exactly one of the
+ * two fields. A request whose inputs are references is sent as JSON; a
+ * request whose inputs are local paths is sent as multipart. The two cannot be
+ * mixed in one request.
+ */
+export type ImageReference = {
+    file_id: string;
+    image_url?: never;
+} | {
+    image_url: string;
+    file_id?: never;
+};
+/** One edit input: a local file path (uploaded as multipart) or a reference */
+export type EditImageInput = string | ImageReference;
 /** Content-moderation strictness */
 export type ImageModeration = 'auto' | 'low';
 /**
  * How strongly edits preserve input-image detail. Accepted only by the
- * gpt-image-1.x models; gpt-image-2 and the 2.5 models reject it and always
- * process inputs at high fidelity.
+ * gpt-image-1.x models, all of which are shut down; gpt-image-2, 2.5 and 2.6
+ * reject it and always process inputs at high fidelity.
  */
 export type InputFidelity = 'high' | 'low';
 /** Configuration options for API class initialization */
@@ -74,15 +124,20 @@ export interface APIOptions {
 }
 /** Parameters shared by generation and edit requests */
 export interface CommonImageParams {
-    /** Model to use (default: gpt-image-2.5-flare) */
+    /**
+     * Model to use. Default: gpt-image-2.6-flare for generation,
+     * gpt-image-2.6-sunburst for edits (the API's own edit default).
+     */
     model?: ImageModel;
     /**
      * Image size as `WIDTHxHEIGHT` or `auto`.
      *
-     * gpt-image-1 / 1-mini / 1.5: one of 1024x1024, 1536x1024, 1024x1536, auto.
-     * gpt-image-2 / 2.5: any size with both edges divisible by 16, aspect ratio
-     * between 1:3 and 3:1, no edge above 3840 px, and total pixels between
-     * 655,360 and 8,294,400. Resolutions above 2560x1440 are experimental.
+     * Every catalogued model: any size with both edges divisible by 16, aspect
+     * ratio between 1:3 and 3:1, no edge above 3840 px, and total pixels between
+     * 655,360 and 8,294,400, plus the standard sizes. On gpt-image-2 and 2.5,
+     * resolutions above 2560x1440 are experimental. With `output_format: 'gif'`
+     * the size is per frame: `auto` or any multiple-of-16 `WIDTHxHEIGHT`, within
+     * a per-model GIF budget the API enforces.
      */
     size?: string;
     /** Rendering quality (default: auto) */
@@ -97,7 +152,28 @@ export interface CommonImageParams {
     output_compression?: number;
     /** Moderation strictness (default: auto) */
     moderation?: ImageModeration;
-    /** End-user identifier for abuse monitoring */
+    /** Planning effort, independent of quality (2.6 models; default high) */
+    complexity?: ImageComplexity;
+    /** GIF frames, 2-16 (default 9). Only with `output_format: 'gif'`. */
+    frame_count?: number;
+    /**
+     * Delay per GIF frame in ms, at least 20 (default 200), rounded to 10 ms.
+     * Only with `output_format: 'gif'`.
+     */
+    frame_duration_ms?: number;
+    /** SVG authoring options. Only with `output_format: 'svg'`. */
+    svg?: SvgOptions;
+    /**
+     * Stable, privacy-preserving end-user identifier for safety monitoring, at
+     * most 128 characters. Hash a username or email rather than sending it.
+     * Takes precedence over `user` when non-empty.
+     */
+    safety_identifier?: string;
+    /**
+     * End-user identifier for abuse monitoring.
+     * @deprecated OpenAI deprecated `user` on the Image API; use `safety_identifier`.
+     * Still sent when given, and the API uses it when `safety_identifier` is empty.
+     */
     user?: string;
 }
 /** Parameters for image generation */
@@ -107,13 +183,22 @@ export interface GenerateImageParams extends CommonImageParams {
 }
 /** Parameters for image editing */
 export interface EditImageParams extends CommonImageParams {
-    /** Image file path(s) for editing; up to 16 images */
-    image: string | string[];
+    /**
+     * Input image(s), up to 16: local file paths (sent as multipart) or
+     * references to uploaded files / URLs (sent as JSON). Not both in one request.
+     */
+    image: EditImageInput | EditImageInput[];
     /** Text description of desired edit (required) */
     prompt: string;
-    /** Mask image file path (optional). Transparent areas mark the edit region. */
-    mask?: string;
-    /** Input fidelity. Accepted by gpt-image-1.x only. */
+    /** Mask image (optional). Transparent areas mark the edit region. Not with `markup`. */
+    mask?: EditImageInput;
+    /**
+     * Markup-guided edit (2.5 and 2.6 models): a transparent PNG annotation layer
+     * overlaid on the first input image, the same width and height, showing
+     * where the change goes. Describe the change in `prompt`. Not with `mask`.
+     */
+    markup?: EditImageInput;
+    /** Input fidelity. No catalogued model accepts it (gpt-image-1.x only). */
     input_fidelity?: InputFidelity;
 }
 /** Additional parameters accepted by streaming requests */
@@ -156,14 +241,32 @@ export interface UsageInfo {
     /** Output token breakdown */
     output_tokens_details?: TokenDetails;
 }
+/** Token usage for SVG authoring, reported apart from image rendering usage */
+export interface SvgUsage {
+    /** Author model that wrote the SVG */
+    model: string;
+    input_tokens: number;
+    output_tokens: number;
+    reasoning_tokens: number;
+    total_tokens: number;
+}
 /** Image generation / edit API response */
 export interface ImageResponse {
     /** Unix timestamp when response was created */
     created: number;
     /** Array of generated image data */
     data: ImageData[];
-    /** Token usage */
+    /**
+     * Model that served the request. The API may return a dated id: requesting
+     * `gpt-image-2` returns `gpt-image-2-2026-04-21`.
+     */
+    model?: string;
+    /** Effective safety identifier: `safety_identifier` if sent, else `user` */
+    safety_identifier?: string | null;
+    /** Token usage (image rendering) */
     usage?: UsageInfo;
+    /** Token usage for SVG authoring, on `output_format: 'svg'` responses */
+    svg_usage?: SvgUsage;
     /** Output format used */
     output_format?: ImageOutputFormat;
     /** Quality used */
@@ -255,6 +358,17 @@ export interface FlexibleSizeConstraint {
     /** Resolutions with more pixels than this are documented as experimental */
     experimentalAbovePixels: number;
 }
+/** GIF output limits a model publishes */
+export interface GifConstraint {
+    /** Frames per animation */
+    frameCount: RangeConstraint;
+    /**
+     * Smallest per-frame delay in ms. The reference publishes only a minimum
+     * (and an encoder cap of 655,350 ms); the guide's table says 20-2000. The
+     * looser, reference bound is enforced and the API judges the rest.
+     */
+    frameDurationMinMs: number;
+}
 /** Image model parameter constraints */
 export interface ImageModelConstraints {
     /**
@@ -282,6 +396,12 @@ export interface ImageModelConstraints {
     partialImages: RangeConstraint;
     /** Valid input fidelity options; undefined means the parameter is rejected */
     inputFidelity?: InputFidelity[];
+    /** Valid complexity levels; undefined means the parameter is rejected */
+    complexity?: ImageComplexity[];
+    /** GIF limits; present exactly when `outputFormats` includes `gif` */
+    gif?: GifConstraint;
+    /** Whether edits accept a `markup` annotation layer */
+    supportsMarkup: boolean;
     /** Maximum image file size in bytes */
     imageMaxSize: number;
     /** Maximum images per edit request */
@@ -299,8 +419,8 @@ export type ImageModelConstraintsMap = {
 export interface ModelDeprecation {
     /** ISO date the model is removed from the API */
     shutdown: string;
-    /** Model OpenAI recommends migrating to */
-    replacement: ImageModelFamily;
+    /** Models OpenAI recommends migrating to, in the order its page lists them */
+    replacements: ImageModelFamily[];
 }
 /** Result of parameter validation */
 export interface ValidationResult {

@@ -2,13 +2,14 @@
  * OpenAI Image API Wrapper
  *
  * Main API wrapper class for interacting with OpenAI's Image API using the
- * GPT Image model family (gpt-image-2.5-sunburst, gpt-image-2.5-flare,
- * gpt-image-2, and the deprecated gpt-image-1.5 / gpt-image-1 / gpt-image-1-mini).
+ * GPT Image model family (gpt-image-2.6-sunburst, gpt-image-2.6-flare,
+ * gpt-image-2.5-sunburst, gpt-image-2.5-flare, and gpt-image-2).
  *
  * All generation methods follow a consistent pattern:
  * 1. Verify API key is set
  * 2. Validate parameters against the model's published constraints
- * 3. Build request payload (JSON for generations, multipart for edits)
+ * 3. Build request payload (JSON for generations; for edits, multipart when
+ *    the inputs are local files, JSON when they are file ids or URLs)
  * 4. Submit request — buffered, or streamed as Server-Sent Events
  * 5. Return response with base64 image data
  *
@@ -16,7 +17,7 @@
  * const api = new OpenAIImageAPI();
  * const result = await api.generateImage({
  *   prompt: 'a cat',
- *   model: 'gpt-image-2.5-flare',
+ *   model: 'gpt-image-2.6-flare',
  *   size: '1536x1024',
  *   quality: 'high',
  * });
@@ -26,12 +27,51 @@ import axios from 'axios';
 import FormData from 'form-data';
 import path from 'path';
 import { Readable } from 'stream';
-import { getOpenAIApiKey, BASE_URL, ENDPOINTS, DEFAULT_MODEL, validateModelParams, getModelConstraints, getModelDeprecation, deprecationNotice, } from './config.js';
+import { getOpenAIApiKey, BASE_URL, ENDPOINTS, DEFAULT_MODEL, DEFAULT_EDIT_MODEL, validateModelParams, getModelConstraints, getModelDeprecation, deprecationNotice, } from './config.js';
 import { OpenAIImageAPIError, apiErrorBody } from './errors.js';
 import { decodeBase64Image, parseSSEStream, readStreamToString, openValidatedImage, closeValidatedImage, validateOutputPath, assertSafeBaseFilename, getErrorMessage, createPackageLogger, assertHttpsBaseUrl, redactKey, } from './utils.js';
 export { OpenAIImageAPIError } from './errors.js';
 export { OpenAIAdminAPI } from './admin-api.js';
 export { assessImageCosts } from './cost.js';
+/** Longest `image_url` the reference accepts (`maxLength` on every reference field) */
+const IMAGE_URL_MAX_LENGTH = 20_971_520;
+/** Schemes an `image_url` may use: a fully qualified URL, or a base64 data URL */
+const IMAGE_URL_SCHEMES = new Set(['https:', 'http:', 'data:']);
+/**
+ * Check one reference's shape: exactly one of `file_id` / `image_url`, as a
+ * non-empty string. Returns an error message, or null when well-formed.
+ */
+function referenceShapeError(ref, label) {
+    if (typeof ref !== 'object' || ref === null)
+        return `${label} must be a file path or { file_id } / { image_url }`;
+    const { file_id: fileId, image_url: imageUrl } = ref;
+    const hasFile = fileId !== undefined;
+    const hasUrl = imageUrl !== undefined;
+    if (hasFile === hasUrl)
+        return `${label} must have exactly one of file_id or image_url`;
+    const value = hasFile ? fileId : imageUrl;
+    if (typeof value !== 'string' || value.length === 0) {
+        return `${label}.${hasFile ? 'file_id' : 'image_url'} must be a non-empty string`;
+    }
+    return null;
+}
+/** Check an `image_url` against the reference's published rules; null when acceptable */
+function imageUrlError(url, label) {
+    if (url.length > IMAGE_URL_MAX_LENGTH) {
+        return `${label}.image_url is ${url.length.toLocaleString()} characters; the limit is ${IMAGE_URL_MAX_LENGTH.toLocaleString()}`;
+    }
+    let scheme;
+    try {
+        scheme = new URL(url).protocol;
+    }
+    catch {
+        return `${label}.image_url is not a fully qualified URL or data URL`;
+    }
+    if (!IMAGE_URL_SCHEMES.has(scheme)) {
+        return `${label}.image_url must be an https:// URL or a base64 data: URL (got ${scheme})`;
+    }
+    return null;
+}
 /** Narrow parsed SSE JSON to an object carrying a string `type` discriminator */
 function isTypedEvent(value) {
     return typeof value === 'object' && value !== null && typeof value.type === 'string';
@@ -87,6 +127,8 @@ export class OpenAIImageAPI {
     rateLimitQueue;
     /** Models already warned about, so a batch does not repeat the notice */
     deprecationWarned;
+    /** Whether the `user` deprecation notice has been logged on this instance */
+    userParamWarned;
     /**
      * Initialize OpenAIImageAPI instance.
      *
@@ -117,6 +159,7 @@ export class OpenAIImageAPI {
         this.lastRequestTime = 0;
         this.rateLimitQueue = Promise.resolve();
         this.deprecationWarned = new Set();
+        this.userParamWarned = false;
         this.logger.info('OpenAIImageAPI initialized successfully');
     }
     /**
@@ -147,6 +190,19 @@ export class OpenAIImageAPI {
             return;
         this.deprecationWarned.add(model);
         this.logger.warn(deprecationNotice(model, deprecation));
+    }
+    /**
+     * Log a one-time notice when the deprecated `user` parameter is sent. It is
+     * still sent: the API keeps accepting it and falls back to it when
+     * `safety_identifier` is empty.
+     */
+    _warnIfUserParam(params) {
+        if (!params.user || this.userParamWarned)
+            return;
+        this.userParamWarned = true;
+        this.logger.warn(params.safety_identifier
+            ? '`user` is deprecated and ignored when `safety_identifier` is set; drop `user`'
+            : '`user` is deprecated by OpenAI; send the same identifier as `safety_identifier`');
     }
     /**
      * Sanitize error message for production use.
@@ -387,7 +443,7 @@ export class OpenAIImageAPI {
      * Build the JSON payload for a generation request.
      */
     _buildGeneratePayload(params) {
-        const { prompt, model = DEFAULT_MODEL, size, quality, n, background, output_format, output_compression, moderation, user, partial_images, stream, } = params;
+        const { prompt, model = DEFAULT_MODEL, size, quality, n, background, output_format, output_compression, moderation, partial_images, stream, } = params;
         const payload = { prompt, model };
         if (n !== undefined)
             payload.n = n;
@@ -403,10 +459,67 @@ export class OpenAIImageAPI {
             payload.output_compression = output_compression;
         if (moderation)
             payload.moderation = moderation;
-        if (user)
-            payload.user = user;
+        Object.assign(payload, this._sharedOptionalFields(params));
         // partial_images is meaningful only on a streaming request; a buffered
         // call that carries it (JS caller, spread object) would be a likely 400
+        if (stream) {
+            payload.stream = true;
+            if (partial_images !== undefined)
+                payload.partial_images = partial_images;
+        }
+        return payload;
+    }
+    /**
+     * The 2.6-era optional fields, shared by the generation payload and the JSON
+     * edit payload: present when set, absent otherwise.
+     */
+    _sharedOptionalFields(params) {
+        const { complexity, frame_count, frame_duration_ms, svg, safety_identifier, user } = params;
+        const fields = {};
+        if (complexity)
+            fields.complexity = complexity;
+        if (frame_count !== undefined)
+            fields.frame_count = frame_count;
+        if (frame_duration_ms !== undefined)
+            fields.frame_duration_ms = frame_duration_ms;
+        if (svg !== undefined)
+            fields.svg = svg;
+        if (safety_identifier)
+            fields.safety_identifier = safety_identifier;
+        if (user)
+            fields.user = user;
+        return fields;
+    }
+    /**
+     * Build the JSON body for an edit whose inputs are references. Same fields
+     * as the multipart form; inputs travel as `images` / `mask` / `markup`
+     * objects, which is the reference's JSON shape.
+     */
+    _buildEditJson(params, plan) {
+        const { prompt, model = DEFAULT_EDIT_MODEL, size, n, quality, input_fidelity, background } = params;
+        const { output_format, output_compression, moderation, partial_images, stream } = params;
+        const payload = { images: plan.images, prompt, model };
+        if (plan.mask)
+            payload.mask = plan.mask;
+        if (plan.markup)
+            payload.markup = plan.markup;
+        if (n !== undefined)
+            payload.n = n;
+        if (size)
+            payload.size = size;
+        if (quality)
+            payload.quality = quality;
+        if (input_fidelity)
+            payload.input_fidelity = input_fidelity;
+        if (background)
+            payload.background = background;
+        if (output_format)
+            payload.output_format = output_format;
+        if (output_compression !== undefined)
+            payload.output_compression = output_compression;
+        if (moderation)
+            payload.moderation = moderation;
+        Object.assign(payload, this._sharedOptionalFields(params));
         if (stream) {
             payload.stream = true;
             if (partial_images !== undefined)
@@ -421,10 +534,10 @@ export class OpenAIImageAPI {
      * type and length so form-data derives nothing from the path.
      *
      * Images are appended under `image[]` for every GPT Image model — the
-     * reference's own curl examples use that key with gpt-image-1.5.
+     * reference's own curl examples use that key with gpt-image-2.6-flare.
      */
     _buildEditForm(params, inputs) {
-        const { prompt, model = DEFAULT_MODEL, size, n, quality, input_fidelity, background, output_format, output_compression, moderation, user, partial_images, stream, } = params;
+        const { prompt, model = DEFAULT_EDIT_MODEL, size, n, quality, input_fidelity, background, output_format, output_compression, moderation, complexity, frame_count, frame_duration_ms, svg, safety_identifier, user, partial_images, stream, } = params;
         const formData = new FormData();
         const part = (img) => ({
             filename: img.filename,
@@ -445,6 +558,9 @@ export class OpenAIImageAPI {
         if (inputs.mask) {
             formData.append('mask', inputs.mask.handle.createReadStream({ autoClose: true }), part(inputs.mask));
         }
+        if (inputs.markup) {
+            formData.append('markup', inputs.markup.handle.createReadStream({ autoClose: true }), part(inputs.markup));
+        }
         if (input_fidelity)
             formData.append('input_fidelity', input_fidelity);
         if (background)
@@ -455,6 +571,20 @@ export class OpenAIImageAPI {
             formData.append('output_compression', output_compression.toString());
         if (moderation)
             formData.append('moderation', moderation);
+        if (complexity)
+            formData.append('complexity', complexity);
+        if (frame_count !== undefined)
+            formData.append('frame_count', frame_count.toString());
+        if (frame_duration_ms !== undefined)
+            formData.append('frame_duration_ms', frame_duration_ms.toString());
+        // Nested fields use bracket keys in multipart: the guide names `svg[model]`;
+        // `svg[reasoning][effort]` follows the same convention. [VERIFY live]
+        if (svg?.model)
+            formData.append('svg[model]', svg.model);
+        if (svg?.reasoning?.effort)
+            formData.append('svg[reasoning][effort]', svg.reasoning.effort);
+        if (safety_identifier)
+            formData.append('safety_identifier', safety_identifier);
         if (user)
             formData.append('user', user);
         if (stream) {
@@ -485,6 +615,10 @@ export class OpenAIImageAPI {
             return;
         }
         const validation = validateModelParams(model, params);
+        if (streaming && (params.output_format === 'gif' || params.output_format === 'svg')) {
+            validation.valid = false;
+            validation.errors.push(`${params.output_format.toUpperCase()} output does not support streaming`);
+        }
         if (!validation.valid) {
             const hint = validation.errors.length === 1 && validation.errors[0]?.startsWith('Unknown model')
                 ? '\n  (pass skipValidation: true to send it to the API anyway)'
@@ -503,14 +637,16 @@ export class OpenAIImageAPI {
         }
         this._validate(model, params, streaming);
         this._warnIfDeprecated(model);
+        this._warnIfUserParam(params);
         return model;
     }
     /**
      * Shared pre-flight for edit requests: parameter checks only, no filesystem.
+     * Returns the model and how the inputs will travel.
      */
     _prepareEdit(params, streaming = false) {
         this._verifyApiKey();
-        const model = params.model ?? DEFAULT_MODEL;
+        const model = params.model ?? DEFAULT_EDIT_MODEL;
         if (!params.image || (Array.isArray(params.image) && params.image.length === 0)) {
             this._reject('Image is required for edit operation', 'validation_error');
         }
@@ -527,25 +663,81 @@ export class OpenAIImageAPI {
                 this._reject(`${model} accepts at most ${constraints.editMaxImages} input images`, 'validation_error');
             }
         }
+        const plan = this._planEditInputs(params);
         this._validate(model, params, streaming);
         this._warnIfDeprecated(model);
-        return model;
+        this._warnIfUserParam(params);
+        return { model, plan };
     }
     /**
-     * Open and validate every input file for an edit. Called after the rate-limit
-     * sleep so descriptors are not held across it. On any failure every handle
-     * opened so far is closed before the error propagates.
+     * Decide the body form from the inputs and check each reference's shape.
+     * Shape and mixing are checked even under skipValidation: without them the
+     * package cannot build a body at all. The URL rules (scheme, length) are the
+     * API's, so skipValidation leaves those to the API.
      */
-    async _openEditInputs(params, model) {
-        const maxSize = getModelConstraints(model)?.imageMaxSize;
-        const paths = Array.isArray(params.image) ? params.image : [params.image];
-        const opened = [];
-        try {
-            for (const file of paths) {
-                opened.push(await openValidatedImage(file, maxSize));
+    _planEditInputs(params) {
+        const images = Array.isArray(params.image) ? params.image : [params.image];
+        const labelled = images.map((input, i) => [input, `image[${i}]`]);
+        if (params.mask !== undefined)
+            labelled.push([params.mask, 'mask']);
+        if (params.markup !== undefined)
+            labelled.push([params.markup, 'markup']);
+        const local = labelled.filter(([input]) => typeof input === 'string');
+        if (local.length === labelled.length) {
+            return {
+                kind: 'multipart',
+                images: images,
+                mask: params.mask,
+                markup: params.markup,
+            };
+        }
+        if (local.length > 0) {
+            this._reject(`Edit inputs must be all local file paths (sent as multipart) or all { file_id } / { image_url } ` +
+                `references (sent as JSON); got paths for ${local.map(([, label]) => label).join(', ')} ` +
+                'alongside references. Upload the files first, or pass them as data: URLs.', 'validation_error');
+        }
+        for (const [input, label] of labelled) {
+            const shape = referenceShapeError(input, label);
+            if (shape)
+                this._reject(shape, 'validation_error');
+            const url = input.image_url;
+            if (url !== undefined && !this.skipValidation) {
+                const urlProblem = imageUrlError(url, label);
+                if (urlProblem)
+                    this._reject(urlProblem, 'validation_error');
             }
-            const mask = params.mask ? await openValidatedImage(params.mask, maxSize) : undefined;
-            return { images: opened, mask };
+        }
+        return {
+            kind: 'json',
+            images: images,
+            mask: params.mask,
+            markup: params.markup,
+        };
+    }
+    /**
+     * Open and validate every input file for a multipart edit. Called after the
+     * rate-limit sleep so descriptors are not held across it. On any failure
+     * every handle opened so far is closed before the error propagates. The
+     * markup layer must be a PNG (it carries the transparency the API reads).
+     */
+    async _openEditInputs(plan, model) {
+        const maxSize = getModelConstraints(model)?.imageMaxSize;
+        const opened = [];
+        const open = async (file) => {
+            const image = await openValidatedImage(file, maxSize);
+            opened.push(image);
+            return image;
+        };
+        try {
+            const images = [];
+            for (const file of plan.images)
+                images.push(await open(file));
+            const mask = plan.mask !== undefined ? await open(plan.mask) : undefined;
+            const markup = plan.markup !== undefined ? await open(plan.markup) : undefined;
+            if (markup && markup.mimeType !== 'image/png') {
+                throw new Error(`Markup must be a transparent PNG: ${markup.path} is ${markup.mimeType}`);
+            }
+            return { images, mask, markup };
         }
         catch (error) {
             await Promise.all(opened.map(closeValidatedImage));
@@ -554,7 +746,19 @@ export class OpenAIImageAPI {
     }
     /** Release every handle an edit opened; harmless when streams already closed them */
     async _closeEditInputs(inputs) {
-        await Promise.all([...inputs.images, ...(inputs.mask ? [inputs.mask] : [])].map(closeValidatedImage));
+        const all = [...inputs.images, inputs.mask, inputs.markup].filter((i) => i !== undefined);
+        await Promise.all(all.map(closeValidatedImage));
+    }
+    /**
+     * Build an edit's request body. Multipart opens the input files (the caller
+     * must close them, via the returned inputs); JSON opens nothing.
+     */
+    async _editBody(params, model, plan) {
+        if (plan.kind === 'json') {
+            return { body: { kind: 'json', data: this._buildEditJson({ ...params, model }, plan) } };
+        }
+        const inputs = await this._openEditInputs(plan, model);
+        return { body: { kind: 'multipart', form: this._buildEditForm({ ...params, model }, inputs) }, inputs };
     }
     /**
      * Convert a terminal stream event into the buffered response shape, so
@@ -577,8 +781,9 @@ export class OpenAIImageAPI {
     /**
      * Run every check a real request would run, without sending it: API key
      * present, prompt present, parameters against the model's constraints (unless
-     * skipValidation), and for edits every input file opened, size- and
-     * header-checked, then closed. Rejects with the same OpenAIImageAPIError the
+     * skipValidation), and for edits every local input file opened, size- and
+     * header-checked, then closed (references are shape-checked; the API fetches
+     * them, so their contents are not). Rejects with the same OpenAIImageAPIError the
      * request would have. The CLI's --dry-run is this method.
      *
      * @param params - Generation or edit parameters
@@ -590,9 +795,11 @@ export class OpenAIImageAPI {
      */
     async validateRequest(params, options = {}) {
         if ('image' in params && params.image !== undefined) {
-            const model = this._prepareEdit(params, options.streaming);
-            const inputs = await this._openEditInputs(params, model);
-            await this._closeEditInputs(inputs);
+            const { model, plan } = this._prepareEdit(params, options.streaming);
+            if (plan.kind === 'multipart') {
+                const inputs = await this._openEditInputs(plan, model);
+                await this._closeEditInputs(inputs);
+            }
             return model;
         }
         return this._prepareGenerate(params, options.streaming);
@@ -610,7 +817,7 @@ export class OpenAIImageAPI {
      * @example
      * const result = await api.generateImage({
      *   prompt: 'a lighthouse in a storm',
-     *   model: 'gpt-image-2.5-sunburst',
+     *   model: 'gpt-image-2.6-sunburst',
      *   size: '1536x1024',
      *   quality: 'high',
      *   output_format: 'webp',
@@ -689,35 +896,41 @@ export class OpenAIImageAPI {
     /**
      * Edit image(s) with prompt.
      *
-     * Every input file is opened, size- and header-checked before upload, and
-     * uploaded from that same open handle.
+     * Local input files are opened, size- and header-checked before upload, and
+     * uploaded from that same open handle (multipart). `{ file_id }` /
+     * `{ image_url }` references are sent as JSON and fetched by the API.
      *
      * @param params - Edit parameters
      * @returns Edit response with base64 image data
      * @throws OpenAIImageAPIError With `type: 'input_error'` when an input file is
-     *   missing, too large or not a PNG/JPEG/WebP; `'validation_error'` for a
-     *   parameter the model rejects; or `status`/`code` from the API
+     *   missing, too large or not a PNG/JPEG/WebP (markup: not a PNG);
+     *   `'validation_error'` for a parameter the model rejects or inputs that mix
+     *   paths and references; or `status`/`code` from the API
      * @example
      * const result = await api.generateImageEdit({
      *   image: ['lotion.png', 'soap.png'],
      *   mask: 'basket-mask.png',
      *   prompt: 'arrange these in a gift basket',
-     *   model: 'gpt-image-2.5-sunburst',
+     *   model: 'gpt-image-2.6-sunburst',
      * });
+     * // Markup-guided edit: circle the target in a transparent PNG overlay
+     * await api.generateImageEdit({ image: 'kitchen.webp', markup: 'circle.png', prompt: 'make the circled vase blue' });
+     * // Inputs already in the Files API, or at a URL
+     * await api.generateImageEdit({ image: [{ file_id: 'file-abc123' }], prompt: 'add snow' });
      */
     async generateImageEdit(params) {
-        const model = this._prepareEdit(params);
+        const { model, plan } = this._prepareEdit(params);
         await this._rateLimit();
-        const inputs = await this._openEditInputs(params, model);
+        const { body, inputs } = await this._editBody(params, model, plan);
         try {
-            const form = this._buildEditForm({ ...params, model }, inputs);
             this.logger.info(`Editing image(s) with ${model}: "${params.prompt.substring(0, 50)}..."`);
-            const response = await this._makeRequest('POST', ENDPOINTS.edit, { kind: 'multipart', form }, { rateLimited: true });
+            const response = await this._makeRequest('POST', ENDPOINTS.edit, body, { rateLimited: true });
             this.logger.info(`Image edit complete. Generated ${response.data.length} image(s)`);
             return response;
         }
         finally {
-            await this._closeEditInputs(inputs);
+            if (inputs)
+                await this._closeEditInputs(inputs);
         }
     }
     /**
@@ -735,16 +948,16 @@ export class OpenAIImageAPI {
      * }
      */
     async *streamImageEdit(params) {
-        const model = this._prepareEdit(params, true);
+        const { model, plan } = this._prepareEdit(params, true);
         await this._rateLimit();
-        const inputs = await this._openEditInputs(params, model);
+        const { body, inputs } = await this._editBody({ ...params, stream: true }, model, plan);
         try {
-            const form = this._buildEditForm({ ...params, model, stream: true }, inputs);
             this.logger.info(`Streaming edit with ${model}: "${params.prompt.substring(0, 50)}..."`);
-            yield* this._makeStreamRequest(ENDPOINTS.edit, { kind: 'multipart', form }, { rateLimited: true });
+            yield* this._makeStreamRequest(ENDPOINTS.edit, body, { rateLimited: true });
         }
         finally {
-            await this._closeEditInputs(inputs);
+            if (inputs)
+                await this._closeEditInputs(inputs);
         }
     }
     /**
@@ -790,8 +1003,8 @@ export class OpenAIImageAPI {
      * @param response - API response object
      * @param outputDir - Directory to save images (created if missing)
      * @param baseFilename - Base filename (without extension); one path component
-     * @param format - Image format (png, jpeg, webp). Defaults to the response's
-     *   `output_format`, then png.
+     * @param format - File extension (png, jpeg, webp, gif, svg). Defaults to the
+     *   response's `output_format`, then png. SVG output is UTF-8 XML once decoded.
      * @returns Array of saved file paths
      * @throws Error If outputDir contains a `..` segment or baseFilename is not a single component
      * @example

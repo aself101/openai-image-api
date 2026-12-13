@@ -107,14 +107,14 @@ describe('OpenAIImageAPI', () => {
   });
 
   describe('generateImage', () => {
-    it('should default to gpt-image-2.5-flare and send only supplied fields', async () => {
+    it('should default to gpt-image-2.6-flare and send only supplied fields', async () => {
       (axios.post as Mock).mockResolvedValue(okResponse);
 
       const result = await api.generateImage({ prompt: 'a cat' });
 
       expect(axios.post).toHaveBeenCalledWith(
         'https://api.openai.com/v1/images/generations',
-        { prompt: 'a cat', model: 'gpt-image-2.5-flare' },
+        { prompt: 'a cat', model: 'gpt-image-2.6-flare' },
         expect.objectContaining({
           headers: expect.objectContaining({
             Authorization: 'Bearer sk-test-key-123',
@@ -131,7 +131,7 @@ describe('OpenAIImageAPI', () => {
     it('should pass every GPT Image option through for every model family', async () => {
       (axios.post as Mock).mockResolvedValue(okResponse);
 
-      for (const model of ['gpt-image-2.5-sunburst', 'gpt-image-2', 'gpt-image-1.5', 'gpt-image-1-mini'] as const) {
+      for (const model of ['gpt-image-2.6-sunburst', 'gpt-image-2.5-sunburst', 'gpt-image-2'] as const) {
         await api.generateImage({
           prompt: 'a robot',
           model,
@@ -192,7 +192,7 @@ describe('OpenAIImageAPI', () => {
     });
 
     it('should validate parameters before making request', async () => {
-      await expect(api.generateImage({ prompt: 'a cat', model: 'gpt-image-1.5', size: '1536x864' })).rejects.toThrow(
+      await expect(api.generateImage({ prompt: 'a cat', model: 'gpt-image-2', size: '1000x1000' })).rejects.toThrow(
         'Parameter validation failed'
       );
       expect(axios.post).not.toHaveBeenCalled();
@@ -283,11 +283,11 @@ describe('OpenAIImageAPI', () => {
       const log = priv(defaultApi).logger as unknown as winston.Logger;
       log.add(capture);
       try {
-        await defaultApi.generateImage({ prompt: 'x', model: 'gpt-image-1' });
+        await defaultApi.generateImage({ prompt: 'x', model: 'gpt-image-2' });
       } finally {
         log.remove(capture);
       }
-      expect(written.join('')).toMatch(/WARN - Model gpt-image-1 (is scheduled|was removed)/);
+      expect(written.join('')).toMatch(/WARN - Model gpt-image-2 (is scheduled|was removed)/);
       expect(written.join('')).not.toMatch(/INFO - Generating image/);
     });
 
@@ -295,17 +295,18 @@ describe('OpenAIImageAPI', () => {
       (axios.post as Mock).mockResolvedValue(okResponse);
       const warn = vi.spyOn(priv(api).logger, 'warn');
 
-      await api.generateImage({ prompt: 'x', model: 'gpt-image-1' });
-      await api.generateImage({ prompt: 'y', model: 'gpt-image-1' });
-      await api.generateImage({ prompt: 'z', model: 'gpt-image-1.5' });
-      await api.generateImage({ prompt: 'w', model: 'gpt-image-2.5-flare' });
+      await api.generateImage({ prompt: 'x', model: 'gpt-image-2' });
+      await api.generateImage({ prompt: 'y', model: 'gpt-image-2' });
+      await api.generateImage({ prompt: 'z', model: 'gpt-image-2-2026-04-21' });
+      await api.generateImage({ prompt: 'w', model: 'gpt-image-2.6-flare' });
 
       const messages = warn.mock.calls.map((c: unknown[]) => String(c[0]));
-      expect(messages.filter((m: string) => /Model gpt-image-1 (is scheduled|was removed)/.test(m))).toHaveLength(1);
-      expect(messages.filter((m: string) => /Model gpt-image-1\.5 (is scheduled|was removed)/.test(m))).toHaveLength(1);
-      expect(messages.join()).toMatch(/2026-10-23/);
-      expect(messages.join()).toMatch(/2026-12-01/);
-      expect(messages.join()).not.toMatch(/flare/);
+      expect(messages.filter((m: string) => /Model gpt-image-2 (is scheduled|was removed)/.test(m))).toHaveLength(1);
+      expect(
+        messages.filter((m: string) => /Model gpt-image-2-2026-04-21 (is scheduled|was removed)/.test(m))
+      ).toHaveLength(1);
+      expect(messages.join()).toMatch(/2027-02-10\. Migrate to gpt-image-2\.6-sunburst or gpt-image-2\.6-flare/);
+      expect(messages.some((m) => /^Model gpt-image-2\.6/.test(m))).toBe(false);
     });
 
     it('should handle API errors gracefully', async () => {
@@ -467,6 +468,253 @@ describe('OpenAIImageAPI', () => {
     });
   });
 
+  describe('GPT-Image-2.6 features', () => {
+    let fast: OpenAIImageAPI;
+    let dir: string;
+    let png: string;
+    let jpg: string;
+    const fsP = () => import('fs/promises');
+
+    beforeEach(async () => {
+      fast = new OpenAIImageAPI({ apiKey: 'sk-test-key-123', logLevel: 'ERROR', rateLimitDelay: 0 });
+      const fs = await fsP();
+      const os = await import('os');
+      const pathMod = await import('path');
+      dir = await fs.mkdtemp(pathMod.join(os.tmpdir(), 'openai-img-26-'));
+      png = pathMod.join(dir, 'in.png');
+      jpg = pathMod.join(dir, 'in.jpg');
+      await fs.writeFile(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
+      await fs.writeFile(jpg, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]));
+      (axios.post as Mock).mockResolvedValue(okResponse);
+    });
+
+    afterEach(async () => {
+      await (await fsP()).rm(dir, { recursive: true, force: true });
+    });
+
+    /** The string parts of a multipart form, joined */
+    const formText = (form: unknown): string =>
+      (form as { _streams: unknown[] })._streams.filter((x): x is string => typeof x === 'string').join('');
+
+    it('sends complexity, gif frame fields and safety_identifier on generations', async () => {
+      await fast.generateImage({
+        prompt: 'a lantern',
+        output_format: 'gif',
+        frame_count: 9,
+        frame_duration_ms: 200,
+        complexity: 'medium',
+        safety_identifier: 'hash-1',
+      });
+      expect((axios.post as Mock).mock.calls[0][1]).toEqual({
+        prompt: 'a lantern',
+        model: 'gpt-image-2.6-flare',
+        output_format: 'gif',
+        frame_count: 9,
+        frame_duration_ms: 200,
+        complexity: 'medium',
+        safety_identifier: 'hash-1',
+      });
+    });
+
+    it('sends the svg object verbatim on generations', async () => {
+      const svg = { model: 'author-1', reasoning: { effort: 'low' as const } };
+      await fast.generateImage({ prompt: 'a logo', output_format: 'svg', svg });
+      expect((axios.post as Mock).mock.calls[0][1]).toMatchObject({ output_format: 'svg', svg });
+    });
+
+    it('refuses gif and svg on a streaming request, before the network', async () => {
+      for (const output_format of ['gif', 'svg'] as const) {
+        await expect(fast.generateImageStream({ prompt: 'x', output_format })).rejects.toThrow(
+          `${output_format.toUpperCase()} output does not support streaming`
+        );
+      }
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('warns once that user is deprecated, and still sends it', async () => {
+      const warn = vi.spyOn(priv(fast).logger, 'warn');
+      await fast.generateImage({ prompt: 'x', user: 'u-1' });
+      await fast.generateImage({ prompt: 'y', user: 'u-1' });
+      const notes = warn.mock.calls.map((c: unknown[]) => String(c[0])).filter((m) => m.includes('`user`'));
+      expect(notes).toEqual(['`user` is deprecated by OpenAI; send the same identifier as `safety_identifier`']);
+      expect((axios.post as Mock).mock.calls[0][1]).toMatchObject({ user: 'u-1' });
+    });
+
+    it('says user is ignored when safety_identifier is also set', async () => {
+      const warn = vi.spyOn(priv(fast).logger, 'warn');
+      await fast.generateImage({ prompt: 'x', user: 'u-1', safety_identifier: 's-1' });
+      expect(warn.mock.calls.map((c: unknown[]) => String(c[0]))).toContain(
+        '`user` is deprecated and ignored when `safety_identifier` is set; drop `user`'
+      );
+    });
+
+    it('edits default to gpt-image-2.6-sunburst', async () => {
+      await fast.generateImageEdit({ image: png, prompt: 'x' });
+      expect(formText((axios.post as Mock).mock.calls[0][1])).toMatch(/name="model"\r\n\r\ngpt-image-2\.6-sunburst/);
+    });
+
+    it('uploads a markup layer as its own multipart part with the new fields', async () => {
+      await fast.generateImageEdit({
+        image: [png, jpg],
+        markup: png,
+        prompt: 'recolor the circled vase',
+        complexity: 'low',
+        safety_identifier: 'hash-2',
+      });
+      const body = formText((axios.post as Mock).mock.calls[0][1]);
+      expect(body.match(/name="image\[\]"/g)).toHaveLength(2);
+      expect(body).toMatch(/name="markup"; filename="in\.png"\r\nContent-Type: image\/png/);
+      expect(body).toMatch(/name="complexity"\r\n\r\nlow/);
+      expect(body).toMatch(/name="safety_identifier"\r\n\r\nhash-2/);
+      expect(body).not.toMatch(/name="mask"/);
+    });
+
+    it('encodes svg options with bracket keys in multipart', async () => {
+      await fast.generateImageEdit({
+        image: png,
+        prompt: 'vectorize',
+        output_format: 'svg',
+        svg: { model: 'author-1', reasoning: { effort: 'high' } },
+      });
+      const body = formText((axios.post as Mock).mock.calls[0][1]);
+      expect(body).toMatch(/name="svg\[model\]"\r\n\r\nauthor-1/);
+      expect(body).toMatch(/name="svg\[reasoning\]\[effort\]"\r\n\r\nhigh/);
+    });
+
+    it('rejects a markup layer that is not a PNG, and closes what it opened', async () => {
+      const err = await fast
+        .generateImageEdit({ image: png, markup: jpg, prompt: 'x' })
+        .catch((e: unknown) => e as OpenAIImageAPIError);
+      expect(err).toBeInstanceOf(OpenAIImageAPIError);
+      expect((err as OpenAIImageAPIError).type).toBe('input_error');
+      expect((err as Error).message).toMatch(/Markup must be a transparent PNG: .*in\.jpg is image\/jpeg/);
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('rejects markup with a mask, and markup on gpt-image-2', async () => {
+      await expect(fast.generateImageEdit({ image: png, mask: png, markup: png, prompt: 'x' })).rejects.toThrow(
+        'markup cannot be combined with mask'
+      );
+      await expect(
+        fast.generateImageEdit({ image: png, markup: png, prompt: 'x', model: 'gpt-image-2' })
+      ).rejects.toThrow('markup is not accepted by gpt-image-2');
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('sends references as a JSON edit with images/mask objects', async () => {
+      await fast.generateImageEdit({
+        image: [{ image_url: 'https://example.com/a.png' }, { file_id: 'file-abc' }],
+        mask: { file_id: 'file-mask' },
+        prompt: 'snowy mountains',
+        model: 'gpt-image-2.6-flare',
+        output_format: 'png',
+        safety_identifier: 'hash-3',
+      });
+      const [url, body, config] = (axios.post as Mock).mock.calls[0];
+      expect(url).toBe('https://api.openai.com/v1/images/edits');
+      expect(body).toEqual({
+        images: [{ image_url: 'https://example.com/a.png' }, { file_id: 'file-abc' }],
+        mask: { file_id: 'file-mask' },
+        prompt: 'snowy mountains',
+        model: 'gpt-image-2.6-flare',
+        output_format: 'png',
+        safety_identifier: 'hash-3',
+      });
+      expect(config.headers['Content-Type']).toBe('application/json');
+    });
+
+    it('sends a markup reference and streams a JSON edit', async () => {
+      const completedEdit = { type: 'image_edit.completed', b64_json: 'ZmluYWw=', created_at: 3 };
+      (axios.post as Mock).mockResolvedValue({
+        data: Readable.from([sseBody([{ event: 'image_edit.completed', data: completedEdit }])]),
+      });
+      const result = await fast.generateImageEditStream({
+        image: { image_url: 'data:image/png;base64,iVBORw0KGgo=' },
+        markup: { image_url: 'https://example.com/overlay.png' },
+        prompt: 'x',
+        partial_images: 1,
+      });
+      const [, body, config] = (axios.post as Mock).mock.calls[0];
+      expect(body).toEqual({
+        images: [{ image_url: 'data:image/png;base64,iVBORw0KGgo=' }],
+        markup: { image_url: 'https://example.com/overlay.png' },
+        prompt: 'x',
+        model: 'gpt-image-2.6-sunburst',
+        stream: true,
+        partial_images: 1,
+      });
+      expect(config.headers.Accept).toBe('text/event-stream');
+      expect(result.data[0]?.b64_json).toBe('ZmluYWw=');
+    });
+
+    it('refuses to mix local paths with references, naming the paths', async () => {
+      const err = await fast
+        .generateImageEdit({ image: [png, { file_id: 'file-1' }], mask: png, prompt: 'x' })
+        .catch((e: unknown) => e as Error);
+      expect((err as OpenAIImageAPIError).type).toBe('validation_error');
+      expect((err as Error).message).toMatch(/all local file paths .* or all .* references/);
+      expect((err as Error).message).toMatch(/got paths for image\[0\], mask alongside references/);
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('checks reference shape always, and URL rules unless skipValidation', async () => {
+      const cases: Array<[unknown, RegExp]> = [
+        [{}, /image\[0\] must have exactly one of file_id or image_url/],
+        [{ file_id: 'f', image_url: 'https://x' }, /exactly one of file_id or image_url/],
+        [{ file_id: '' }, /image\[0\]\.file_id must be a non-empty string/],
+        [{ image_url: 'not a url' }, /not a fully qualified URL or data URL/],
+        [{ image_url: 'ftp://example.com/a.png' }, /must be an https:\/\/ URL or a base64 data: URL \(got ftp:\)/],
+        [{ image_url: `data:image/png;base64,${'A'.repeat(20_971_520)}` }, /the limit is 20,971,520/],
+      ];
+      for (const [ref, message] of cases) {
+        await expect(
+          fast.generateImageEdit({ image: ref as { file_id: string }, prompt: 'x' }),
+          JSON.stringify(ref).slice(0, 60)
+        ).rejects.toThrow(message);
+      }
+      const loose = new OpenAIImageAPI({
+        apiKey: 'sk-loose',
+        skipValidation: true,
+        logLevel: 'ERROR',
+        rateLimitDelay: 0,
+      });
+      await expect(loose.generateImageEdit({ image: {} as { file_id: string }, prompt: 'x' })).rejects.toThrow(
+        /exactly one of file_id or image_url/
+      );
+      await loose.generateImageEdit({ image: { image_url: 'ftp://example.com/a.png' }, prompt: 'x' });
+      expect((axios.post as Mock).mock.calls[0][1]).toMatchObject({
+        images: [{ image_url: 'ftp://example.com/a.png' }],
+      });
+    });
+
+    it('validateRequest checks references without touching the filesystem', async () => {
+      await expect(
+        fast.validateRequest({ image: { file_id: 'file-1' }, prompt: 'x', model: 'gpt-image-2.6-flare' })
+      ).resolves.toBe('gpt-image-2.6-flare');
+      await expect(fast.validateRequest({ image: png, markup: png, prompt: 'x' })).resolves.toBe(
+        'gpt-image-2.6-sunburst'
+      );
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('saveImages writes gif and svg output with the response format as the extension', async () => {
+      const svgText = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+      const saved = await fast.saveImages(
+        { created: 1, data: [{ b64_json: Buffer.from(svgText).toString('base64') }], output_format: 'svg' },
+        dir,
+        'logo'
+      );
+      expect(saved).toEqual([`${dir}/logo.svg`]);
+      expect(await (await fsP()).readFile(`${dir}/logo.svg`, 'utf8')).toBe(svgText);
+      const gif = await fast.saveImages(
+        { created: 1, data: [{ b64_json: Buffer.from('GIF89a').toString('base64') }], output_format: 'gif' },
+        dir,
+        'anim'
+      );
+      expect(gif).toEqual([`${dir}/anim.gif`]);
+    });
+  });
+
   describe('Streaming', () => {
     const partial0 = {
       type: 'image_generation.partial_image',
@@ -503,7 +751,7 @@ describe('OpenAIImageAPI', () => {
 
       expect(axios.post).toHaveBeenCalledWith(
         'https://api.openai.com/v1/images/generations',
-        { prompt: 'a river', model: 'gpt-image-2.5-flare', stream: true, partial_images: 2 },
+        { prompt: 'a river', model: 'gpt-image-2.6-flare', stream: true, partial_images: 2 },
         expect.objectContaining({
           responseType: 'stream',
           headers: expect.objectContaining({ Accept: 'text/event-stream' }),

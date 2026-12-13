@@ -6,12 +6,14 @@
  * type-checking as a literal union. cli-core.ts and cost-cli.ts both import
  * from here (cli-core imports cost-cli, so the helpers cannot live in either).
  */
-import type { ImageBackground, ImageModeration, ImageOutputFormat, ImageQuality, InputFidelity, LogLevel } from './types.js';
+import type { ImageBackground, ImageComplexity, SvgReasoningEffort, ImageModeration, ImageOutputFormat, ImageQuality, InputFidelity, LogLevel } from './types.js';
 export declare const LOG_LEVELS: readonly LogLevel[];
 export declare const QUALITIES: readonly ImageQuality[];
 export declare const BACKGROUNDS: readonly ImageBackground[];
 export declare const MODERATIONS: readonly ImageModeration[];
 export declare const OUTPUT_FORMATS: readonly ImageOutputFormat[];
+export declare const COMPLEXITIES: readonly ImageComplexity[];
+export declare const SVG_EFFORTS: readonly SvgReasoningEffort[];
 export declare const INPUT_FIDELITIES: readonly InputFidelity[];
 /** Render an arbitrary flag value for an error message without '[object Object]' */
 export declare function describeValue(value: unknown): string;
@@ -20,8 +22,8 @@ export declare function describeValue(value: unknown): string;
  *
  * Commander hands back untyped strings; casting them to the literal unions the
  * API expects would let `--quality bogus` type-check. Membership is checked
- * here so the value is genuinely narrowed. Per-model rules (e.g. `max` only on
- * 2.5) are still enforced by validateModelParams downstream.
+ * here so the value is genuinely narrowed. Per-model rules (e.g. `gif` only on
+ * 2.6) are still enforced by validateModelParams downstream.
  */
 export declare function oneOf<T extends string>(value: unknown, allowed: readonly T[], flag: string): T | undefined;
 /** Read an optional string flag */

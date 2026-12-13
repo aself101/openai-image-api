@@ -31,13 +31,27 @@ describe('CLI (dist/cli.js)', () => {
     const { code, out } = run('--dry-run', '--sunburst', '--prompt', 'a cat', '--quality', 'max', '--size', '1536x864');
     expect(code).toBe(0);
     expect(out).toContain('Dry run - request validated successfully');
-    expect(out).toContain('"model": "gpt-image-2.5-sunburst"');
+    expect(out).toContain('"model": "gpt-image-2.6-sunburst"');
   });
 
-  it('--dry-run defaults to gpt-image-2.5-flare', () => {
+  it('--dry-run defaults to gpt-image-2.6-flare', () => {
     const { code, out } = run('--dry-run', '--prompt', 'a cat');
     expect(code).toBe(0);
-    expect(out).toContain('Using model: gpt-image-2.5-flare');
+    expect(out).toContain('Using model: gpt-image-2.6-flare');
+  });
+
+  it('--dry-run accepts a gif request and rejects gif with --stream', () => {
+    expect(run('--dry-run', '--prompt', 'a', '--output-format', 'gif', '--frame-count', '4').code).toBe(0);
+    const { code, out } = run('--dry-run', '--stream', '--prompt', 'a', '--output-format', 'gif');
+    expect(code).toBe(1);
+    expect(out).toContain('GIF output does not support streaming');
+  });
+
+  it('--dry-run of a reference edit validates without local files', () => {
+    const { code, out } = run('--dry-run', '--edit', '--image', 'file_id:file-abc', '--prompt', 'x');
+    expect(code).toBe(0);
+    expect(out).toContain('"file_id": "file-abc"');
+    expect(out).toContain('Using model: gpt-image-2.6-sunburst');
   });
 
   it('--dry-run fails on a per-model rule with the validator message', () => {
@@ -55,7 +69,7 @@ describe('CLI (dist/cli.js)', () => {
   it('--model rejects removed and unknown ids', () => {
     const { code, out } = run('--dry-run', '--model', 'dall-e-3', '--prompt', 'a cat');
     expect(code).toBe(1);
-    expect(out).toContain('Unknown model "dall-e-3". Supported: gpt-image-2.5-sunburst');
+    expect(out).toContain('Unknown model "dall-e-3". Supported: gpt-image-2.6-sunburst');
   });
 
   it('--model accepts dated snapshots', () => {
@@ -110,10 +124,19 @@ describe('CLI (dist/cli.js)', () => {
     expect(out).toContain('input_fidelity is not accepted by gpt-image-2');
   });
 
-  it('warns on a deprecated model', () => {
-    const { code, out } = run('--dry-run', '--gpt-image-1', '--prompt', 'a cat');
+  it('warns once on a deprecated model', () => {
+    const { code, out } = run('--dry-run', '--gpt-image-2', '--prompt', 'a cat');
     expect(code).toBe(0);
-    expect(out).toContain('is scheduled for removal from the OpenAI API on 2026-10-23');
+    expect(
+      out.match(/Model gpt-image-2 (is scheduled for removal|was removed) from the OpenAI API on 2027-02-10/g)
+    ).toHaveLength(1);
+  });
+
+  it('has no flags for the shut-down 1.x models', () => {
+    const { out } = run('--help');
+    expect(out).not.toMatch(/--gpt-image-1\b|--gpt-image-15|--gpt-image-1-mini/);
+    expect(out).toMatch(/--safety-identifier/);
+    expect(out).toMatch(/--markup/);
   });
 
   it('rejects path traversal in --output-dir', () => {

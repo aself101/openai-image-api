@@ -17,10 +17,12 @@
  *
  * Constraint values below are transcribed from the Image API reference
  * (developers.openai.com/api/reference/resources/images) and the image
- * generation guide as of 2026-09-20. Where the reference is silent the
- * comment says so; do not tighten a constraint the API does not publish.
+ * generation guide as of 2026-09-20, revised for GPT-Image-2.6 on 2026-12-12.
+ * Where the reference is silent the comment says so; do not tighten a
+ * constraint the API does not publish. Where the reference and the guide
+ * disagree, the comment names both and says which one is enforced.
  */
-import type { ImageModel, ImageModelFamily, ImageModelConstraints, ImageModelConstraintsMap, ModelDeprecation, ValidationResult, GenerateImageParams, EditImageParams, StreamParams, FlexibleSizeConstraint } from './types.js';
+import type { ImageModel, ImageModelFamily, ImageModelConstraints, ImageModelConstraintsMap, ModelDeprecation, ValidationResult, SvgReasoningEffort, GenerateImageParams, EditImageParams, StreamParams, FlexibleSizeConstraint } from './types.js';
 /**
  * Load `.env` files into process.env: the current directory's `.env`, then
  * `~/.openai/.env`. Neither overrides a variable that is already set.
@@ -42,28 +44,35 @@ export declare const ENDPOINTS: {
     readonly edit: "/v1/images/edits";
 };
 /**
- * Default model when none is given.
+ * Default model for generation when none is given.
  *
- * Flare is the guide's recommendation for "fast, high-quality everyday image
- * generation"; Sunburst is preferred where editing precision matters. The
- * previous default (`dall-e-2`) was shut down 2026-05-12.
+ * The generations endpoint has no server-side default (the reference says
+ * "Specify a model explicitly"), so this package always sends one. Flare is the
+ * guide's model "for fast iteration"; Sunburst "for detailed visual work".
+ * History: `dall-e-2` until 3.0.0 (shut down 2026-05-12), then
+ * `gpt-image-2.5-flare` until 4.0.0.
  */
 export declare const DEFAULT_MODEL: ImageModelFamily;
+/**
+ * Default model for edits when none is given: the edits endpoint's own
+ * documented default. Through 3.x edits used DEFAULT_MODEL.
+ */
+export declare const DEFAULT_EDIT_MODEL: ImageModelFamily;
 /** CLI-friendly names to canonical model identifiers */
 export declare const MODELS: {
-    readonly sunburst: "gpt-image-2.5-sunburst";
-    readonly flare: "gpt-image-2.5-flare";
+    readonly sunburst: "gpt-image-2.6-sunburst";
+    readonly flare: "gpt-image-2.6-flare";
+    readonly 'sunburst-2.5': "gpt-image-2.5-sunburst";
+    readonly 'flare-2.5': "gpt-image-2.5-flare";
     readonly 'gpt-image-2': "gpt-image-2";
-    readonly 'gpt-image-1.5': "gpt-image-1.5";
-    readonly 'gpt-image-1': "gpt-image-1";
-    readonly 'gpt-image-1-mini': "gpt-image-1-mini";
 };
 /** Dated snapshots resolved to the family whose constraints they share */
 export declare const MODEL_ALIASES: Record<string, ImageModelFamily>;
 /**
  * Announced shutdowns, from developers.openai.com/api/docs/deprecations.
  * Models listed here still work until the date shown; the API class logs a
- * warning the first time each is used.
+ * warning the first time each is used. A model past its date leaves the
+ * catalogue in the next major release (gpt-image-1.x went in 4.0.0).
  */
 export declare const MODEL_DEPRECATIONS: Partial<Record<ImageModelFamily, ModelDeprecation>>;
 /**
@@ -72,6 +81,10 @@ export declare const MODEL_DEPRECATIONS: Partial<Record<ImageModelFamily, ModelD
  * resolves dated snapshots to their family.
  */
 export declare const MODEL_CONSTRAINTS: ImageModelConstraintsMap;
+/** SVG author reasoning efforts the reference enumerates */
+export declare const SVG_REASONING_EFFORTS: readonly SvgReasoningEffort[];
+/** Longest `safety_identifier` the API accepts */
+export declare const SAFETY_IDENTIFIER_MAX_LENGTH = 128;
 /**
  * Retrieve OpenAI API key from environment variables or CLI flag.
  *
@@ -148,6 +161,15 @@ export declare function getModelDeprecation(model: string): ModelDeprecation | n
  * @returns Error messages; empty when the size is acceptable
  */
 export declare function validateFlexibleSize(size: string, rule: FlexibleSizeConstraint): string[];
+/**
+ * Validate a per-frame GIF size. The guide documents only `auto` or a
+ * `WIDTHxHEIGHT` with positive multiple-of-16 edges; the model's GIF pixel
+ * budget (frames x frame size x n) is unpublished and left to the API.
+ *
+ * @param size - The requested frame size
+ * @returns Error messages; empty when the size is acceptable
+ */
+export declare function validateGifFrameSize(size: string): string[];
 /**
  * Validate parameters for a specific model.
  *

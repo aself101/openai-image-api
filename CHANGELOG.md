@@ -12,6 +12,105 @@ heading at release time.
 
 ## [Unreleased]
 
+GPT Image 2.6 (OpenAI changelog 2026-11-04) and the 1.x shutdowns. Breaking; see
+README "Migrating from 3.x". Every claim below was checked against OpenAI's
+reference, guide, changelog and deprecations page on 2026-12-12. The live API was
+**not** probed for this entry; `npm run probe:live` is the check, and the items
+it settles are marked [VERIFY live] in `src/config.ts`.
+
+### Added
+
+- **`gpt-image-2.6-sunburst` and `gpt-image-2.6-flare`.** Constraints follow the
+  guide where it and the reference disagree: the reference lists flexible sizes
+  and `xhigh`/`max` quality for gpt-image-2 and 2.5 only, the guide extends both
+  to "Sunburst and Flare in GPT-Image-2.6". Both are accepted on 2.6; if the API
+  refuses them, its 400 comes back.
+- **`complexity`** (`low|medium|high`) on generations and edits, 2.6 only (the
+  guide and changelog introduce it with 2.6; the reference does not scope it).
+  Other models get a named rejection. The API defaults to `high` on 2.6.
+- **Animated GIF output** (`output_format: 'gif'`, 2.6) with `frame_count`
+  (2–16) and `frame_duration_ms` (≥ 20). `size` is per frame — `auto` or a
+  multiple-of-16 `WIDTHxHEIGHT` — so the still-image pixel floor no longer
+  applies to it. Refused with streaming, `partial_images`, a mask, or
+  `output_compression`. The guide caps the frame delay at 2000 ms, the
+  reference publishes only the minimum; only the minimum is enforced.
+- **SVG output** (`output_format: 'svg'`, 2.6) with the optional `svg` object
+  (`model`, `reasoning.effort` `none`…`max`). Refused with `n` ≠ 1, streaming,
+  `partial_images` or `output_compression`; `svg` without svg output is refused.
+  Multipart edits send `svg[model]` (the guide's spelling) and
+  `svg[reasoning][effort]` (same convention, not documented).
+- **Markup-guided edits:** `markup` on edits for the 2.5 and 2.6 models, as a
+  local PNG (uploaded as its own part; a JPEG/WebP file is refused before
+  upload) or a reference. Refused with `mask` and on gpt-image-2.
+- **Edits by reference.** `image`, `mask` and `markup` accept `{ file_id }` or
+  `{ image_url }` (https or `data:` URL, ≤ 20,971,520 chars) besides a local
+  path; reference edits are sent as JSON (`images: [...]`), buffered or
+  streamed. Mixing paths and references in one request is refused, naming the
+  paths, because the edit body is one form or the other. Reference shape is
+  checked even under `skipValidation` (the body cannot be built without it);
+  URL scheme and length are not. CLI: `--image`/`--mask`/`--markup` take
+  `file_id:<id>` or an `https://`/`data:` URL.
+- **`safety_identifier`** (≤ 128 characters) on every request, and
+  `--safety-identifier`.
+- Response fields `model`, `safety_identifier` and `svg_usage` (`SvgUsage`), all
+  three also written to the CLI's metadata sidecar. New types
+  `ImageComplexity`, `SvgOptions`, `SvgReasoningEffort`, `ImageReference`,
+  `EditImageInput`, `GifConstraint`.
+- `DEFAULT_EDIT_MODEL`, `validateGifFrameSize`, `SVG_REASONING_EFFORTS`,
+  `SAFETY_IDENTIFIER_MAX_LENGTH` from `openai-image-api/config`.
+- CLI: `--sunburst-25`, `--flare-25`, `--complexity`, `--frame-count`,
+  `--frame-duration-ms`, `--svg-model`, `--svg-effort`, `--markup`. `--mask`
+  or `--markup` without `--edit` is refused.
+- `npm run probe:live` (`scripts/probe-live.mjs`, not shipped): one small
+  request per docs-derived claim, sent with `skipValidation`, results and
+  images written to a temp directory. Spends money (~14 images, mostly `low`).
+- `npm run check:reference` also compares the `output_format` and `complexity`
+  enums and the `safety_identifier` limit, and checks that each deprecation row
+  names the replacements we tell users to migrate to (`--control` proves the
+  last can fail).
+
+### Changed
+
+- **Default generation model** `gpt-image-2.5-flare` → `gpt-image-2.6-flare`.
+  **Default edit model** → `gpt-image-2.6-sunburst`, the edits endpoint's own
+  documented default; through 3.x edits used the generation default.
+- `--sunburst` / `--flare` and `MODELS.sunburst` / `MODELS.flare` resolve to
+  the 2.6 models; the 2.5 models are `--sunburst-25` / `--flare-25` and
+  `MODELS['sunburst-2.5']` / `MODELS['flare-2.5']`.
+- **`gpt-image-2` is deprecated:** shutdown 2027-02-10, replacements
+  `gpt-image-2.6-sunburst` or `gpt-image-2.6-flare` (snapshot
+  `gpt-image-2-2026-04-21` included). `ModelDeprecation.replacement` (one
+  model) is now `replacements` (an array) because OpenAI names two; the notice
+  reads "Migrate to A or B."
+- **`user` is deprecated** by OpenAI in favour of `safety_identifier`. It is
+  still sent; the API class logs a one-time notice per instance (saying it is
+  ignored when `safety_identifier` is also set). `--user` is documented as
+  deprecated.
+- `background: 'transparent'` is refused with any format other than png/webp
+  (was: jpeg only), and `output_compression` with any format other than
+  jpeg/webp (was: png or unset only) — the reference's rules, applied to the new
+  formats.
+- `input_fidelity` stays in the request types although no catalogued model
+  accepts it, so passing it is a named rejection, not a silently dropped field.
+
+### Removed
+
+- **`gpt-image-1`** (shut down 2026-10-23), **`gpt-image-1-mini`** and
+  **`gpt-image-1.5`** (2026-12-01), on the DALL-E precedent of 3.0.0: from
+  `ImageModelFamily`, `MODEL_CONSTRAINTS`, `MODELS` and `MODEL_DEPRECATIONS`,
+  with `--gpt-image-1`, `--gpt-image-15` and `--gpt-image-1-mini`. 3.1.0 still
+  told users to migrate them to `gpt-image-2`, which is itself now deprecated.
+  `check:reference` lists them as shut down, since the reference's `model` enum
+  still carries them.
+
+### Fixed
+
+- The CLI printed a deprecation notice twice (its own, then the API class's).
+  It is printed once.
+- `test/cli.test.ts` asserted the future-tense notice for gpt-image-1, so it
+  failed once the clock passed 2026-10-23 (it was failing on `main`). The
+  notice tests now pin the clock or accept either tense.
+
 ## [3.1.0] - 2026-09-21
 
 ### Added

@@ -13,6 +13,7 @@ import {
   resolveModel,
   validateOptions,
   buildJobs,
+  parseEditInput,
   describeError,
   runCli,
   type CLIOptions,
@@ -77,8 +78,10 @@ describe('cli-core', () => {
   });
 
   describe('resolveModel', () => {
-    it('should default to gpt-image-2.5-flare', () => {
-      expect(resolveModel(opts())).toBe('gpt-image-2.5-flare');
+    it('should default to gpt-image-2.6-flare, and to gpt-image-2.6-sunburst for --edit', () => {
+      expect(resolveModel(opts())).toBe('gpt-image-2.6-flare');
+      expect(resolveModel(opts({ edit: true }))).toBe('gpt-image-2.6-sunburst');
+      expect(resolveModel(opts({ edit: true, flare: true }))).toBe('gpt-image-2.6-flare');
     });
 
     it('should let --model win over shortcut flags', () => {
@@ -86,12 +89,11 @@ describe('cli-core', () => {
     });
 
     it('should map every shortcut', () => {
-      expect(resolveModel(opts({ sunburst: true }))).toBe('gpt-image-2.5-sunburst');
-      expect(resolveModel(opts({ flare: true }))).toBe('gpt-image-2.5-flare');
+      expect(resolveModel(opts({ sunburst: true }))).toBe('gpt-image-2.6-sunburst');
+      expect(resolveModel(opts({ flare: true }))).toBe('gpt-image-2.6-flare');
+      expect(resolveModel(opts({ sunburst25: true }))).toBe('gpt-image-2.5-sunburst');
+      expect(resolveModel(opts({ flare25: true }))).toBe('gpt-image-2.5-flare');
       expect(resolveModel(opts({ gptImage2: true }))).toBe('gpt-image-2');
-      expect(resolveModel(opts({ gptImage15: true }))).toBe('gpt-image-1.5');
-      expect(resolveModel(opts({ gptImage1: true }))).toBe('gpt-image-1');
-      expect(resolveModel(opts({ gptImage1Mini: true }))).toBe('gpt-image-1-mini');
     });
 
     it('should reject unknown ids unless --no-validate', () => {
@@ -118,10 +120,15 @@ describe('cli-core', () => {
     });
 
     it('should return the resolved model and operation', () => {
-      expect(validateOptions(opts({ edit: true, image: ['a.png'], sunburst: true }))).toEqual({
+      expect(validateOptions(opts({ edit: true, image: ['a.png'], sunburst25: true }))).toEqual({
         model: 'gpt-image-2.5-sunburst',
         operation: 'edit',
       });
+    });
+
+    it('should require --edit for --mask and --markup', () => {
+      expect(() => validateOptions(opts({ mask: 'm.png' }))).toThrow('--mask requires --edit');
+      expect(() => validateOptions(opts({ markup: 'o.png' }))).toThrow('--markup requires --edit');
     });
   });
 
@@ -145,10 +152,56 @@ describe('cli-core', () => {
 
     it('should take only the first prompt for an edit and pass a single image as a string', () => {
       const o = opts({ prompt: ['a', 'b'], edit: true, image: ['one.png'], mask: 'm.png', inputFidelity: 'high' });
-      const jobs = buildJobs(o, { api, model: 'gpt-image-1.5', operation: 'edit', outputDir: '/tmp/x' });
+      const jobs = buildJobs(o, { api, model: 'gpt-image-2', operation: 'edit', outputDir: '/tmp/x' });
       expect(jobs).toHaveLength(1);
       expect(jobs[0]?.operation).toBe('edit');
       expect(jobs[0]?.params).toMatchObject({ image: 'one.png', mask: 'm.png', input_fidelity: 'high', prompt: 'a' });
+    });
+
+    it('should read file_id: and URL inputs as references, everything else as a path', () => {
+      expect(parseEditInput('file_id:file-abc')).toEqual({ file_id: 'file-abc' });
+      expect(parseEditInput('https://example.com/a.png')).toEqual({ image_url: 'https://example.com/a.png' });
+      expect(parseEditInput('HTTP://example.com/a.png')).toEqual({ image_url: 'HTTP://example.com/a.png' });
+      expect(parseEditInput('data:image/png;base64,AAAA')).toEqual({ image_url: 'data:image/png;base64,AAAA' });
+      for (const local of ['a.png', './file_id:x.png', './https.png', 'file-abc', 'httpsfoo.png']) {
+        expect(parseEditInput(local), local).toBe(local);
+      }
+    });
+
+    it('should carry markup, mask references and the 2.6 fields into the edit job', () => {
+      const o = readOptions({
+        prompt: ['x'],
+        edit: true,
+        image: ['file_id:file-1', 'https://e.com/b.png'],
+        markup: 'file_id:file-overlay',
+        complexity: 'low',
+        safetyIdentifier: 'hash',
+        outputFormat: 'svg',
+        svgModel: 'author',
+        svgEffort: 'minimal',
+      });
+      const [job] = buildJobs(o, { api, model: 'gpt-image-2.6-sunburst', operation: 'edit', outputDir: '/tmp/x' });
+      expect(job?.params).toMatchObject({
+        image: [{ file_id: 'file-1' }, { image_url: 'https://e.com/b.png' }],
+        markup: { file_id: 'file-overlay' },
+        complexity: 'low',
+        safety_identifier: 'hash',
+        output_format: 'svg',
+        svg: { model: 'author', reasoning: { effort: 'minimal' } },
+      });
+    });
+
+    it('should carry gif frame fields and leave svg undefined when no svg flag is given', () => {
+      const o = readOptions({ prompt: ['x'], outputFormat: 'gif', frameCount: 4, frameDurationMs: 100 });
+      const [job] = buildJobs(o, { api, model: 'gpt-image-2.6-flare', operation: 'generate', outputDir: '/tmp/x' });
+      expect(job?.params).toMatchObject({ output_format: 'gif', frame_count: 4, frame_duration_ms: 100 });
+      expect(job?.params.svg).toBeUndefined();
+    });
+
+    it('should narrow the new enum flags', () => {
+      expect(() => readOptions({ prompt: ['x'], complexity: 'max' })).toThrow('for --complexity');
+      expect(() => readOptions({ prompt: ['x'], svgEffort: 'huge' })).toThrow('for --svg-effort');
+      expect(() => readOptions({ prompt: ['x'], outputFormat: 'bmp' })).toThrow('for --output-format');
     });
 
     it('should pass multiple images as an array', () => {

@@ -23,6 +23,8 @@ import {
   ENDPOINTS,
   MODEL_CONSTRAINTS,
   DEFAULT_MODEL,
+  DEFAULT_EDIT_MODEL,
+  validateGifFrameSize,
 } from '../src/config.js';
 
 describe('Configuration', () => {
@@ -110,20 +112,34 @@ describe('Configuration', () => {
   });
 
   describe('Model catalogue', () => {
-    it('should default to gpt-image-2.5-flare', () => {
-      expect(DEFAULT_MODEL).toBe('gpt-image-2.5-flare');
+    it('should default generation to gpt-image-2.6-flare and edits to gpt-image-2.6-sunburst', () => {
+      expect(DEFAULT_MODEL).toBe('gpt-image-2.6-flare');
+      expect(DEFAULT_EDIT_MODEL).toBe('gpt-image-2.6-sunburst');
       expect(MODEL_CONSTRAINTS[DEFAULT_MODEL]).toBeDefined();
+      expect(MODEL_CONSTRAINTS[DEFAULT_EDIT_MODEL]).toBeDefined();
     });
 
-    it('should expose exactly the six GPT Image families', () => {
+    it('should point the sunburst and flare shortcuts at 2.6', () => {
+      expect(MODELS.sunburst).toBe('gpt-image-2.6-sunburst');
+      expect(MODELS.flare).toBe('gpt-image-2.6-flare');
+      expect(MODELS['sunburst-2.5']).toBe('gpt-image-2.5-sunburst');
+      expect(MODELS['flare-2.5']).toBe('gpt-image-2.5-flare');
+    });
+
+    it('should expose exactly the five GPT Image families still served', () => {
       expect(Object.keys(MODEL_CONSTRAINTS).sort()).toEqual([
-        'gpt-image-1',
-        'gpt-image-1-mini',
-        'gpt-image-1.5',
         'gpt-image-2',
         'gpt-image-2.5-flare',
         'gpt-image-2.5-sunburst',
+        'gpt-image-2.6-flare',
+        'gpt-image-2.6-sunburst',
       ]);
+    });
+
+    it('should no longer catalogue the shut-down 1.x models', () => {
+      for (const id of ['gpt-image-1', 'gpt-image-1-mini', 'gpt-image-1.5']) {
+        expect(isSupportedModel(id), id).toBe(false);
+      }
     });
 
     it('should not carry any DALL-E or Sora identifiers', () => {
@@ -163,25 +179,26 @@ describe('Configuration', () => {
   });
 
   describe('Model deprecations', () => {
-    it('should record shutdown dates for the 1.x models', () => {
-      expect(MODEL_DEPRECATIONS['gpt-image-1']?.shutdown).toBe('2026-10-23');
-      expect(MODEL_DEPRECATIONS['gpt-image-1-mini']?.shutdown).toBe('2026-12-01');
-      expect(MODEL_DEPRECATIONS['gpt-image-1.5']?.shutdown).toBe('2026-12-01');
+    it('should record the gpt-image-2 shutdown (snapshot included) with the 2.6 replacements', () => {
+      const expected = { shutdown: '2027-02-10', replacements: ['gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'] };
+      expect(MODEL_DEPRECATIONS['gpt-image-2']).toEqual(expected);
+      expect(getModelDeprecation('gpt-image-2-2026-04-21')).toEqual(expected);
     });
 
-    it('should not deprecate gpt-image-2 or the 2.5 models', () => {
-      expect(getModelDeprecation('gpt-image-2')).toBeNull();
-      expect(getModelDeprecation('gpt-image-2.5-flare')).toBeNull();
-      expect(getModelDeprecation('gpt-image-2.5-sunburst-2026-09-08')).toBeNull();
+    it('should not deprecate the 2.5 or 2.6 models', () => {
+      for (const id of ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst-2026-09-08', 'gpt-image-2.6-sunburst']) {
+        expect(getModelDeprecation(id), id).toBeNull();
+      }
     });
 
     it('should phrase the notice in the right tense around the shutdown date', () => {
-      const dep = MODEL_DEPRECATIONS['gpt-image-1']!;
-      expect(deprecationNotice('gpt-image-1', dep, new Date('2026-10-22T23:59:59Z'))).toMatch(
-        /is scheduled for removal from the OpenAI API on 2026-10-23\. Migrate to gpt-image-2\./
+      const dep = MODEL_DEPRECATIONS['gpt-image-2']!;
+      expect(deprecationNotice('gpt-image-2', dep, new Date('2027-02-09T23:59:59Z'))).toBe(
+        'Model gpt-image-2 is scheduled for removal from the OpenAI API on 2027-02-10. ' +
+          'Migrate to gpt-image-2.6-sunburst or gpt-image-2.6-flare.'
       );
-      expect(deprecationNotice('gpt-image-1', dep, new Date('2026-10-23T00:00:00Z'))).toMatch(
-        /was removed from the OpenAI API on 2026-10-23/
+      expect(deprecationNotice('gpt-image-2', dep, new Date('2027-02-10T00:00:00Z'))).toMatch(
+        /was removed from the OpenAI API on 2027-02-10/
       );
     });
 
@@ -203,17 +220,20 @@ describe('Configuration', () => {
 
     it('should point every deprecated model at a live replacement', () => {
       for (const dep of Object.values(MODEL_DEPRECATIONS)) {
-        expect(dep).toBeDefined();
-        expect(getModelDeprecation(dep.replacement)).toBeNull();
+        expect(dep.replacements.length).toBeGreaterThan(0);
+        for (const r of dep.replacements) {
+          expect(MODEL_CONSTRAINTS[r], r).toBeDefined();
+          expect(getModelDeprecation(r), r).toBeNull();
+        }
       }
     });
   });
 
   describe('Model Constraints', () => {
-    it('should allow xhigh and max only on the 2.5 models', () => {
+    it('should allow xhigh and max only on the 2.5 and 2.6 models', () => {
       for (const family of Object.keys(MODEL_CONSTRAINTS) as Array<keyof typeof MODEL_CONSTRAINTS>) {
         const q = MODEL_CONSTRAINTS[family].quality;
-        if (family.startsWith('gpt-image-2.5')) {
+        if (family.startsWith('gpt-image-2.5') || family.startsWith('gpt-image-2.6')) {
           expect(q).toContain('xhigh');
           expect(q).toContain('max');
         } else {
@@ -223,22 +243,31 @@ describe('Configuration', () => {
       }
     });
 
-    it('should give flexible sizes to gpt-image-2 and 2.5 only', () => {
-      expect(MODEL_CONSTRAINTS['gpt-image-2'].flexibleSize).toBeDefined();
-      expect(MODEL_CONSTRAINTS['gpt-image-2.5-flare'].flexibleSize).toBeDefined();
-      expect(MODEL_CONSTRAINTS['gpt-image-2.5-sunburst'].flexibleSize).toBeDefined();
-      expect(MODEL_CONSTRAINTS['gpt-image-1'].flexibleSize).toBeUndefined();
-      expect(MODEL_CONSTRAINTS['gpt-image-1.5'].flexibleSize).toBeUndefined();
-      expect(MODEL_CONSTRAINTS['gpt-image-1-mini'].flexibleSize).toBeUndefined();
+    it('should give flexible sizes to every catalogued model', () => {
+      for (const [family, c] of Object.entries(MODEL_CONSTRAINTS)) {
+        expect(c.flexibleSize, family).toBeDefined();
+      }
     });
 
-    it('should accept input_fidelity on the 1.x models only (2.5 rejection live-verified 2026-09-20)', () => {
-      expect(MODEL_CONSTRAINTS['gpt-image-2'].inputFidelity).toBeUndefined();
-      expect(MODEL_CONSTRAINTS['gpt-image-2.5-sunburst'].inputFidelity).toBeUndefined();
-      expect(MODEL_CONSTRAINTS['gpt-image-2.5-flare'].inputFidelity).toBeUndefined();
-      expect(MODEL_CONSTRAINTS['gpt-image-1'].inputFidelity).toEqual(['high', 'low']);
-      expect(MODEL_CONSTRAINTS['gpt-image-1-mini'].inputFidelity).toEqual(['high', 'low']);
-      expect(MODEL_CONSTRAINTS['gpt-image-1.5'].inputFidelity).toEqual(['high', 'low']);
+    it('should accept input_fidelity on no catalogued model (2.5 rejection live-verified 2026-09-20)', () => {
+      for (const [family, c] of Object.entries(MODEL_CONSTRAINTS)) {
+        expect(c.inputFidelity, family).toBeUndefined();
+      }
+    });
+
+    it('should scope complexity, gif and svg to 2.6, and markup to 2.5 and 2.6', () => {
+      for (const [family, c] of Object.entries(MODEL_CONSTRAINTS)) {
+        const is26 = family.startsWith('gpt-image-2.6');
+        expect(c.complexity !== undefined, `${family} complexity`).toBe(is26);
+        expect(c.outputFormats.includes('gif'), `${family} gif`).toBe(is26);
+        expect(c.outputFormats.includes('svg'), `${family} svg`).toBe(is26);
+        expect(c.gif !== undefined, `${family} gif limits`).toBe(is26);
+        expect(c.supportsMarkup, `${family} markup`).toBe(family !== 'gpt-image-2');
+      }
+      expect(MODEL_CONSTRAINTS['gpt-image-2.6-flare'].gif).toEqual({
+        frameCount: { min: 2, max: 16 },
+        frameDurationMinMs: 20,
+      });
     });
 
     it('should have 32k prompt limit and n 1-10 everywhere', () => {
@@ -334,10 +363,9 @@ describe('Configuration', () => {
       expect(validateModelParams('gpt-image-2.5-sunburst', { size: '1536x864' }).valid).toBe(true);
     });
 
-    it('should reject free-form sizes on gpt-image-1.x', () => {
-      const result = validateModelParams('gpt-image-1.5', { size: '1536x864' });
-      expect(result.valid).toBe(false);
-      expect(result.errors[0]).toMatch(/Invalid size "1536x864" for gpt-image-1.5/);
+    it('should accept free-form sizes on the 2.6 models (guide; reference silent)', () => {
+      expect(validateModelParams('gpt-image-2.6-flare', { size: '1536x864' }).valid).toBe(true);
+      expect(validateModelParams('gpt-image-2.6-sunburst', { size: '3840x2160' }).valid).toBe(true);
     });
 
     it('should reject an invalid free-form size with the rule that failed', () => {
@@ -401,9 +429,10 @@ describe('Configuration', () => {
       }
     });
 
-    it('should accept input_fidelity on the 1.x models', () => {
-      expect(validateModelParams('gpt-image-1.5', { input_fidelity: 'high' }).valid).toBe(true);
-      expect(validateModelParams('gpt-image-1-mini', { input_fidelity: 'low' }).valid).toBe(true);
+    it('should reject input_fidelity on the 2.6 models', () => {
+      expect(validateModelParams('gpt-image-2.6-sunburst', { input_fidelity: 'high' }).errors).toEqual([
+        'input_fidelity is not accepted by gpt-image-2.6-sunburst; it processes inputs at high fidelity automatically',
+      ]);
     });
 
     it('should bound partial_images to 0-3 integers', () => {
@@ -423,13 +452,126 @@ describe('Configuration', () => {
       expect(result.valid).toBe(false);
       expect(result.errors).toHaveLength(1);
       expect(result.errors[0]).toMatch(
-        /^Unknown model "dall-e-3"\. Supported: gpt-image-2\.5-sunburst, .*dated snapshots\)$/
+        /^Unknown model "dall-e-3"\. Supported: gpt-image-2\.6-sunburst, .*dated snapshots\)$/
       );
+    });
+
+    it('should treat a shut-down 1.x id as unknown', () => {
+      expect(validateModelParams('gpt-image-1.5', {}).errors[0]).toMatch(/^Unknown model "gpt-image-1\.5"/);
     });
 
     it('should validate snapshots with the family constraints', () => {
       expect(validateModelParams('gpt-image-2.5-flare-2026-09-08', { quality: 'max' }).valid).toBe(true);
       expect(validateModelParams('gpt-image-2-2026-04-21', { quality: 'max' }).valid).toBe(false);
+    });
+  });
+  describe('GPT-Image-2.6 parameters', () => {
+    const v = validateModelParams;
+
+    it('complexity: accepted on 2.6, named rejection elsewhere', () => {
+      for (const level of ['low', 'medium', 'high'] as const) {
+        expect(v('gpt-image-2.6-flare', { complexity: level }).valid).toBe(true);
+      }
+      expect(v('gpt-image-2.6-flare', { complexity: 'max' as unknown as 'low' }).errors[0]).toMatch(
+        /Invalid complexity "max"/
+      );
+      expect(v('gpt-image-2.5-flare', { complexity: 'low' }).errors).toEqual([
+        'complexity is not accepted by gpt-image-2.5-flare; it is a GPT-Image-2.6 parameter',
+      ]);
+    });
+
+    it('gif: accepted on 2.6 only, with frame bounds', () => {
+      expect(v('gpt-image-2.6-sunburst', { output_format: 'gif', frame_count: 2, frame_duration_ms: 20 }).valid).toBe(
+        true
+      );
+      expect(v('gpt-image-2.6-sunburst', { output_format: 'gif', frame_count: 16 }).valid).toBe(true);
+      expect(v('gpt-image-2.5-sunburst', { output_format: 'gif' }).errors[0]).toMatch(/Invalid output_format "gif"/);
+      for (const frame_count of [1, 17, 2.5]) {
+        expect(v('gpt-image-2.6-flare', { output_format: 'gif', frame_count }).errors, String(frame_count)).toEqual([
+          'frame_count must be an integer between 2 and 16',
+        ]);
+      }
+      expect(v('gpt-image-2.6-flare', { output_format: 'gif', frame_duration_ms: 19 }).errors).toEqual([
+        'frame_duration_ms must be an integer of at least 20',
+      ]);
+      // the reference publishes only a minimum; a long delay is the API's call
+      expect(v('gpt-image-2.6-flare', { output_format: 'gif', frame_duration_ms: 5000 }).valid).toBe(true);
+    });
+
+    it('gif: frame fields only with gif; no mask, partial images, compression or non-png/webp transparency', () => {
+      expect(v('gpt-image-2.6-flare', { frame_count: 4 }).errors).toEqual([
+        'frame_count is only valid with output_format "gif"',
+      ]);
+      expect(v('gpt-image-2.6-flare', { output_format: 'png', frame_duration_ms: 100 }).errors).toEqual([
+        'frame_duration_ms is only valid with output_format "gif"',
+      ]);
+      expect(v('gpt-image-2.6-flare', { output_format: 'gif', mask: 'm.png' }).errors).toEqual([
+        'GIF output does not support a mask',
+      ]);
+      expect(v('gpt-image-2.6-flare', { output_format: 'gif', partial_images: 1 }).errors).toEqual([
+        'GIF output does not support partial_images',
+      ]);
+      expect(v('gpt-image-2.6-flare', { output_format: 'gif', output_compression: 50 }).errors).toEqual([
+        'output_compression requires output_format "jpeg" or "webp"',
+      ]);
+      expect(v('gpt-image-2.6-flare', { output_format: 'gif', background: 'transparent' }).errors).toEqual([
+        'background "transparent" requires output_format "png" or "webp"',
+      ]);
+    });
+
+    it('gif: size is per frame (multiple of 16 or auto), not the flexible-size pixel floor', () => {
+      expect(v('gpt-image-2.6-flare', { output_format: 'gif', size: '512x512' }).valid).toBe(true);
+      expect(v('gpt-image-2.6-flare', { size: '512x512' }).valid).toBe(false); // below the still-image floor
+      expect(validateGifFrameSize('auto')).toEqual([]);
+      expect(validateGifFrameSize('500x512')[0]).toMatch(/positive multiples of 16/);
+      expect(validateGifFrameSize('0x512')[0]).toMatch(/positive multiples of 16/);
+      expect(validateGifFrameSize('big')[0]).toMatch(/positive multiples of 16/);
+    });
+
+    it('svg: 2.6 only, n=1, no partial images or compression; svg options only with svg', () => {
+      expect(v('gpt-image-2.6-flare', { output_format: 'svg' }).valid).toBe(true);
+      expect(
+        v('gpt-image-2.6-flare', { output_format: 'svg', svg: { model: 'author-x', reasoning: { effort: 'none' } } })
+          .valid
+      ).toBe(true);
+      expect(v('gpt-image-2.5-flare', { output_format: 'svg' }).errors[0]).toMatch(/Invalid output_format "svg"/);
+      expect(v('gpt-image-2.6-flare', { output_format: 'svg', n: 2 }).errors).toEqual(['SVG output requires n=1']);
+      expect(v('gpt-image-2.6-flare', { output_format: 'svg', partial_images: 0 }).errors).toEqual([
+        'SVG output does not support partial_images',
+      ]);
+      expect(v('gpt-image-2.6-flare', { output_format: 'svg', output_compression: 10 }).errors).toEqual([
+        'output_compression requires output_format "jpeg" or "webp"',
+      ]);
+      expect(v('gpt-image-2.6-flare', { svg: { model: 'x' } }).errors).toEqual([
+        'svg options are only valid with output_format "svg"',
+      ]);
+      expect(v('gpt-image-2.6-flare', { output_format: 'svg', svg: { model: '' } }).errors).toEqual([
+        'svg.model must be a non-empty string',
+      ]);
+      expect(
+        v('gpt-image-2.6-flare', {
+          output_format: 'svg',
+          svg: { reasoning: { effort: 'extreme' as unknown as 'max' } },
+        }).errors[0]
+      ).toMatch(/Invalid svg\.reasoning\.effort "extreme"/);
+    });
+
+    it('markup: 2.5 and 2.6 only, never with a mask', () => {
+      expect(v('gpt-image-2.6-sunburst', { markup: 'o.png' }).valid).toBe(true);
+      expect(v('gpt-image-2.5-flare', { markup: { file_id: 'file-1' } }).valid).toBe(true);
+      expect(v('gpt-image-2', { markup: 'o.png' }).errors).toEqual([
+        'markup is not accepted by gpt-image-2; markup-guided edits need a 2.5 or 2.6 model',
+      ]);
+      expect(v('gpt-image-2.6-sunburst', { markup: 'o.png', mask: 'm.png' }).errors).toEqual([
+        'markup cannot be combined with mask',
+      ]);
+    });
+
+    it('safety_identifier: at most 128 characters', () => {
+      expect(v('gpt-image-2.6-flare', { safety_identifier: 'a'.repeat(128) }).valid).toBe(true);
+      expect(v('gpt-image-2.6-flare', { safety_identifier: 'a'.repeat(129) }).errors).toEqual([
+        'safety_identifier is 129 characters; the limit is 128',
+      ]);
     });
   });
 });

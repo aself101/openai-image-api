@@ -6,14 +6,17 @@
  * bin entry that wires those two in.
  *
  * Command-line tool for generating and editing images with OpenAI's GPT Image
- * models (gpt-image-2.5-sunburst, gpt-image-2.5-flare, gpt-image-2, and the
- * deprecated gpt-image-1.5 / gpt-image-1 / gpt-image-1-mini).
+ * models (gpt-image-2.6-sunburst, gpt-image-2.6-flare, gpt-image-2.5-sunburst,
+ * gpt-image-2.5-flare, and gpt-image-2, deprecated).
  *
  * Usage:
- *   openai-img --prompt "a cat"                              # default: gpt-image-2.5-flare
- *   openai-img --sunburst --prompt "a cat" --quality max
- *   openai-img --gpt-image-2 --prompt "a poster" --size 2048x1152
- *   openai-img --edit --image photo.png --prompt "add a hat"
+ *   openai-img --prompt "a cat"                              # default: gpt-image-2.6-flare
+ *   openai-img --sunburst --prompt "a cat" --quality high --complexity low
+ *   openai-img --prompt "a lantern swaying" --output-format gif --frame-count 9
+ *   openai-img --prompt "a bakery logo" --output-format svg
+ *   openai-img --edit --image photo.png --prompt "add a hat"  # edits default: gpt-image-2.6-sunburst
+ *   openai-img --edit --image kitchen.webp --markup circle.png --prompt "make the circled vase blue"
+ *   openai-img --edit --image file_id:file-abc123 --prompt "add snow"
  *   openai-img --stream --partial-images 2 --prompt "a river of feathers"
  *   openai-img --model gpt-image-2.5-flare-2026-09-08 --prompt "pinned snapshot"
  */
@@ -21,9 +24,9 @@ import { Command } from 'commander';
 import path from 'path';
 import { OpenAIImageAPI, OpenAIImageAPIError } from './api.js';
 import { runCostCli } from './cost-cli.js';
-import { LOG_LEVELS, QUALITIES, BACKGROUNDS, MODERATIONS, OUTPUT_FORMATS, INPUT_FIDELITIES, oneOf, optString, optInt, stringList, } from './cli-options.js';
+import { LOG_LEVELS, QUALITIES, BACKGROUNDS, MODERATIONS, OUTPUT_FORMATS, INPUT_FIDELITIES, COMPLEXITIES, SVG_EFFORTS, oneOf, optString, optInt, stringList, } from './cli-options.js';
 import { generateTimestampedFilename, writeToFile, ensureDirectory, setLogLevel, createSpinner, logger, decodeBase64Image, validateOutputPath, getErrorMessage, } from './utils.js';
-import { getOutputDir, getModelConstraints, getModelDeprecation, isSupportedModel, unknownModelMessage, deprecationNotice, MODELS, MODEL_DEPRECATIONS, DEFAULT_MODEL, } from './config.js';
+import { getOutputDir, getModelConstraints, isSupportedModel, unknownModelMessage, MODELS, MODEL_DEPRECATIONS, DEFAULT_MODEL, DEFAULT_EDIT_MODEL, } from './config.js';
 /**
  * Format an error for the terminal. When the message was sanitized
  * (NODE_ENV=production) the API's own reason is still on apiMessage; a CI
@@ -52,10 +55,9 @@ export function readOptions(raw) {
         model: optString(raw.model, '--model'),
         sunburst: Boolean(raw.sunburst),
         flare: Boolean(raw.flare),
+        sunburst25: Boolean(raw.sunburst25),
+        flare25: Boolean(raw.flare25),
         gptImage2: Boolean(raw.gptImage2),
-        gptImage15: Boolean(raw.gptImage15),
-        gptImage1: Boolean(raw.gptImage1),
-        gptImage1Mini: Boolean(raw.gptImage1Mini),
         edit: Boolean(raw.edit),
         stream: Boolean(raw.stream),
         validate: raw.validate !== false,
@@ -63,10 +65,17 @@ export function readOptions(raw) {
         prompt: stringList(raw.prompt, '--prompt'),
         image: stringList(raw.image, '--image'),
         mask: optString(raw.mask, '--mask'),
+        markup: optString(raw.markup, '--markup'),
         size: optString(raw.size, '--size'),
         quality: oneOf(raw.quality, QUALITIES, '--quality'),
         n: optInt(raw.n, '--n'),
         user: optString(raw.user, '--user'),
+        safetyIdentifier: optString(raw.safetyIdentifier, '--safety-identifier'),
+        complexity: oneOf(raw.complexity, COMPLEXITIES, '--complexity'),
+        frameCount: optInt(raw.frameCount, '--frame-count'),
+        frameDurationMs: optInt(raw.frameDurationMs, '--frame-duration-ms'),
+        svgModel: optString(raw.svgModel, '--svg-model'),
+        svgEffort: oneOf(raw.svgEffort, SVG_EFFORTS, '--svg-effort'),
         background: oneOf(raw.background, BACKGROUNDS, '--background'),
         moderation: oneOf(raw.moderation, MODERATIONS, '--moderation'),
         outputFormat: oneOf(raw.outputFormat, OUTPUT_FORMATS, '--output-format'),
@@ -88,20 +97,28 @@ ${'='.repeat(70)}
 OPENAI IMAGE GENERATION - USAGE EXAMPLES
 ${'='.repeat(70)}
 
-1. Default model (gpt-image-2.5-flare) - basic text-to-image
+1. Default model (gpt-image-2.6-flare) - basic text-to-image
    $ openai-img --prompt "a serene mountain landscape at sunset"
 
-2. Sunburst - precise, high-quality render
+2. Sunburst - precise, high-quality render; less planning for a simple scene
    $ openai-img --sunburst \\
        --prompt "photorealistic portrait of an astronaut" \\
        --size 1024x1536 \\
-       --quality max
+       --quality high \\
+       --complexity low
 
-3. Flexible sizes (gpt-image-2 and 2.5) - 2K landscape
-   $ openai-img --gpt-image-2 \\
+3. Flexible sizes - 2K landscape
+   $ openai-img --sunburst-25 \\
        --prompt "wide cinematic desert vista" \\
        --size 2048x1152 \\
        --quality high
+
+3a. Animated GIF (2.6; needs GIF preview access)
+   $ openai-img --prompt "a monkey lifts a glowing lantern, blinks, lowers it; loops" \\
+       --output-format gif --frame-count 9 --frame-duration-ms 200
+
+3b. SVG (2.6; needs project access; n must be 1)
+   $ openai-img --prompt "a flat bakery logo, two-line wordmark" --output-format svg
 
 4. Transparent background (png or webp only)
    $ openai-img --flare \\
@@ -120,11 +137,24 @@ ${'='.repeat(70)}
    $ openai-img --stream --partial-images 2 \\
        --prompt "a river made of white owl feathers, winter landscape"
 
-7. Image editing with a mask
+7. Image editing with a mask (edits default to gpt-image-2.6-sunburst)
    $ openai-img --edit \\
        --image photo.png \\
        --mask mask.png \\
        --prompt "add snow and winter atmosphere"
+
+7a. Markup-guided edit (2.5 / 2.6): a transparent PNG overlay, same size as
+    the first image, marking where the change goes. Not with --mask.
+   $ openai-img --edit \\
+       --image kitchen.webp \\
+       --markup circle-overlay.png \\
+       --prompt "recolor the circled vase cobalt blue; remove the circle"
+
+7b. Inputs by URL or Files API id (sent as JSON; not mixed with local paths)
+   $ openai-img --edit \\
+       --image https://example.com/source.png \\
+       --image file_id:file-abc123 \\
+       --prompt "combine these"
 
 8. Multi-image editing (up to 16 inputs)
    $ openai-img --sunburst --edit \\
@@ -157,42 +187,42 @@ ${'='.repeat(70)}
 MODEL COMPARISON
 ${'='.repeat(70)}
 
-gpt-image-2.5-sunburst:
+gpt-image-2.6-sunburst (--sunburst; edit default):
   - Sizes: 1024x1024, 1536x1024, 1024x1536, auto, or any WxH (see below)
   - Quality: auto, low, medium, high, xhigh, max
-  - Best for: editing precision
+  - Complexity: low, medium, high (default high)
+  - Output: png, jpeg, webp, gif, svg; markup-guided edits
+  - Best for: detailed visual work
 
-gpt-image-2.5-flare (default):
-  - Sizes: as Sunburst
-  - Quality: auto, low, medium, high, xhigh, max
-  - Best for: fast, high-quality everyday generation
+gpt-image-2.6-flare (--flare; generate default):
+  - As Sunburst
+  - Best for: fast iteration
 
-gpt-image-2:
-  - Sizes: as above; up to 3840x2160 (4K)
-  - Quality: auto, low, medium, high
+gpt-image-2.5-sunburst (--sunburst-25), gpt-image-2.5-flare (--flare-25):
+  - Sizes and quality as 2.6; png, jpeg, webp; markup-guided edits
 
-Note: input_fidelity is accepted by the gpt-image-1.x models only; gpt-image-2
-and the 2.5 models process inputs at high fidelity automatically.
+gpt-image-2 (--gpt-image-2, deprecated):
+  - Sizes as above; quality auto, low, medium, high
+  - Shutdown ${MODEL_DEPRECATIONS['gpt-image-2']?.shutdown}; migrate to ${MODEL_DEPRECATIONS['gpt-image-2']?.replacements.join(' or ')}
 
-gpt-image-1.5, gpt-image-1, gpt-image-1-mini (deprecated):
-  - Sizes: 1024x1024, 1536x1024, 1024x1536, auto
-  - Quality: auto, low, medium, high
-  - Shutdown: gpt-image-1 on ${MODEL_DEPRECATIONS['gpt-image-1']?.shutdown}; 1.5 and 1-mini on ${MODEL_DEPRECATIONS['gpt-image-1.5']?.shutdown}
+gpt-image-1, 1-mini and 1.5 are shut down and no longer catalogued.
 
 Newer than this release? Pass --model <id> --no-validate to send an id or
 parameter the catalogue does not know; the API's own answer comes back.
 
-Flexible size rules (gpt-image-2 / 2.5):
+Flexible size rules:
   - Width and height multiples of 16
   - Aspect ratio between 1:3 and 3:1
   - No edge above 3840px; total pixels 655,360 - 8,294,400
-  - Above 2560x1440 is experimental
+  - Above 2560x1440 is experimental on gpt-image-2 and 2.5
+  - GIF: size is per frame, auto or any multiple-of-16 WxH
 
 ${'='.repeat(70)}
 `);
 }
 /**
- * Resolve the model from flags. `--model` wins over shortcut flags.
+ * Resolve the model from flags. `--model` wins over shortcut flags. With no
+ * flag, generation uses DEFAULT_MODEL and --edit uses DEFAULT_EDIT_MODEL.
  */
 export function resolveModel(options) {
     if (options.model) {
@@ -211,15 +241,13 @@ export function resolveModel(options) {
         return MODELS.sunburst;
     if (options.flare)
         return MODELS.flare;
+    if (options.sunburst25)
+        return MODELS['sunburst-2.5'];
+    if (options.flare25)
+        return MODELS['flare-2.5'];
     if (options.gptImage2)
         return MODELS['gpt-image-2'];
-    if (options.gptImage15)
-        return MODELS['gpt-image-1.5'];
-    if (options.gptImage1)
-        return MODELS['gpt-image-1'];
-    if (options.gptImage1Mini)
-        return MODELS['gpt-image-1-mini'];
-    return DEFAULT_MODEL;
+    return options.edit ? DEFAULT_EDIT_MODEL : DEFAULT_MODEL;
 }
 /**
  * Run exactly the pre-flight a real request would run — key, prompt, constraint
@@ -251,7 +279,10 @@ export async function persistResult(api, response, outputDir, model, operation, 
             created: response.created,
             images: savedPaths,
             partial_images: partialPaths.length > 0 ? partialPaths : undefined,
+            model: response.model,
+            safety_identifier: response.safety_identifier,
             usage: response.usage,
+            svg_usage: response.svg_usage,
             output_format: response.output_format,
             quality: response.quality,
             size: response.size,
@@ -324,12 +355,11 @@ export function buildProgram(version) {
     // Model selection
     program
         .option('--model <id>', 'Model identifier (canonical or dated snapshot); overrides shortcut flags')
-        .option('--sunburst', 'Use gpt-image-2.5-sunburst (editing precision)')
-        .option('--flare', 'Use gpt-image-2.5-flare (fast, high quality; default)')
-        .option('--gpt-image-2', 'Use gpt-image-2')
-        .option('--gpt-image-15', `Use gpt-image-1.5 (deprecated, shutdown ${MODEL_DEPRECATIONS['gpt-image-1.5']?.shutdown})`)
-        .option('--gpt-image-1', `Use gpt-image-1 (deprecated, shutdown ${MODEL_DEPRECATIONS['gpt-image-1']?.shutdown})`)
-        .option('--gpt-image-1-mini', `Use gpt-image-1-mini (deprecated, shutdown ${MODEL_DEPRECATIONS['gpt-image-1-mini']?.shutdown})`);
+        .option('--sunburst', `Use ${MODELS.sunburst} (detailed visual work; edit default)`)
+        .option('--flare', `Use ${MODELS.flare} (fast iteration; generate default)`)
+        .option('--sunburst-25', `Use ${MODELS['sunburst-2.5']}`)
+        .option('--flare-25', `Use ${MODELS['flare-2.5']}`)
+        .option('--gpt-image-2', `Use gpt-image-2 (deprecated, shutdown ${MODEL_DEPRECATIONS['gpt-image-2']?.shutdown})`);
     // Operation mode
     program
         .option('--edit', 'Edit existing image(s) with prompt')
@@ -341,19 +371,26 @@ export function buildProgram(version) {
         .option('--prompt <text>', 'Text prompt (can specify multiple for batch generation)', (value, previous) => {
         return previous ? [...previous, value] : [value];
     }, [])
-        .option('--image <path>', 'Input image path for --edit (repeat for up to 16 images)', (value, previous) => {
+        .option('--image <path|url|file_id:ID>', 'Input image for --edit: a local path, an https:// or data: URL, or file_id:<Files API id> (repeat for up to 16)', (value, previous) => {
         return previous ? [...previous, value] : [value];
     }, [])
-        .option('--mask <path>', 'Mask image path for editing')
-        .option('--size <size>', 'Image size: WIDTHxHEIGHT or auto (e.g. 1024x1024, 2048x1152)')
-        .option('--quality <quality>', 'Quality: auto, low, medium, high; xhigh, max on 2.5 models')
+        .option('--mask <path|url|file_id:ID>', 'Mask image for --edit (as --image)')
+        .option('--markup <path|url|file_id:ID>', 'Markup layer for --edit: transparent PNG over the first image (2.5/2.6; not with --mask)')
+        .option('--size <size>', 'Image size: WIDTHxHEIGHT or auto (e.g. 1024x1024, 2048x1152); per frame for gif')
+        .option('--quality <quality>', 'Quality: auto, low, medium, high; xhigh, max on 2.5 and 2.6')
+        .option('--complexity <level>', 'Planning effort: low, medium, high (2.6; default high)')
         .option('--n <number>', 'Number of images to generate (1-10)', parseInt)
         .option('--background <bg>', 'Background: auto, transparent, or opaque')
         .option('--moderation <level>', 'Moderation: auto or low')
-        .option('--output-format <format>', 'Output format: png, jpeg, or webp')
+        .option('--output-format <format>', 'Output format: png, jpeg, webp; gif or svg on 2.6')
         .option('--output-compression <percent>', 'Compression 0-100 (jpeg/webp only)', parseInt)
-        .option('--input-fidelity <level>', 'Input fidelity for --edit: high or low (gpt-image-1.x only)')
-        .option('--user <id>', 'End-user identifier for abuse monitoring');
+        .option('--frame-count <n>', 'GIF frames, 2-16 (default 9)', parseInt)
+        .option('--frame-duration-ms <ms>', 'GIF delay per frame, at least 20 (default 200)', parseInt)
+        .option('--svg-model <id>', 'SVG author model (only if your project has SVG model selection)')
+        .option('--svg-effort <level>', 'SVG author reasoning: none, minimal, low, medium, high, xhigh, max')
+        .option('--input-fidelity <level>', 'Input fidelity for --edit: high or low (no catalogued model accepts it)')
+        .option('--safety-identifier <id>', 'Stable end-user id for safety monitoring, max 128 chars (hash it)')
+        .option('--user <id>', 'Deprecated by OpenAI: use --safety-identifier');
     // API and output configuration
     program
         .option('--api-key <key>', 'OpenAI API key (overrides environment variable). Visible to other users of a shared host via the process list; prefer OPENAI_API_KEY or ~/.openai/.env there')
@@ -396,9 +433,8 @@ export async function runCli(argv, version) {
         }
         setLogLevel(options.logLevel);
         const { model, operation } = validateOptions(options);
-        const deprecation = getModelDeprecation(model);
-        if (deprecation)
-            logger.warn(deprecationNotice(model, deprecation));
+        // The deprecation notice is logged once by the API class when the request
+        // (or dry-run) is prepared; logging it here too printed it twice.
         if (options.apiKey) {
             logger.warn('--api-key is visible in the process list on shared hosts; prefer OPENAI_API_KEY or ~/.openai/.env');
         }
@@ -441,6 +477,9 @@ export function validateOptions(options) {
     if (operation === 'edit' && options.image.length === 0) {
         throw new Error('--image is required for --edit');
     }
+    if (operation !== 'edit' && (options.mask !== undefined || options.markup !== undefined)) {
+        throw new Error(`${options.mask !== undefined ? '--mask' : '--markup'} requires --edit`);
+    }
     return { model, operation };
 }
 /**
@@ -451,6 +490,24 @@ export async function resolveOutputDir(options, model) {
     const outputDir = options.outputDir ? validateOutputPath(options.outputDir) : path.join(getOutputDir(), model);
     await ensureDirectory(outputDir);
     return outputDir;
+}
+/** Prefix that marks an --image/--mask/--markup value as a Files API id */
+export const FILE_ID_PREFIX = 'file_id:';
+/**
+ * Read one --image/--mask/--markup value: `file_id:<id>` is a Files API
+ * reference; a value beginning `https://`, `http://` or `data:` is a URL
+ * reference; anything else is a local path. A local file whose name really
+ * starts with one of those prefixes can be passed as `./<name>`.
+ *
+ * @param value - The flag value
+ * @returns A path or a reference
+ */
+export function parseEditInput(value) {
+    if (value.startsWith(FILE_ID_PREFIX))
+        return { file_id: value.slice(FILE_ID_PREFIX.length) };
+    if (/^(https?:\/\/|data:)/i.test(value))
+        return { image_url: value };
+    return value;
 }
 /**
  * Turn parsed options into one job per prompt. Edits take the first prompt
@@ -467,19 +524,32 @@ export function buildJobs(options, ctx) {
         moderation: options.moderation,
         output_format: options.outputFormat,
         output_compression: options.outputCompression,
+        complexity: options.complexity,
+        frame_count: options.frameCount,
+        frame_duration_ms: options.frameDurationMs,
+        svg: options.svgModel !== undefined || options.svgEffort !== undefined
+            ? {
+                ...(options.svgModel !== undefined ? { model: options.svgModel } : {}),
+                ...(options.svgEffort !== undefined ? { reasoning: { effort: options.svgEffort } } : {}),
+            }
+            : undefined,
+        safety_identifier: options.safetyIdentifier,
         user: options.user,
         partial_images: options.stream ? options.partialImages : undefined,
     };
     // options.prompt is non-empty (validateOptions), so slice(0, 1) is one item
     const prompts = operation === 'edit' ? options.prompt.slice(0, 1) : options.prompt;
-    const editImage = options.image.length === 1 ? options.image.join('') : options.image;
+    const inputs = options.image.map(parseEditInput);
+    const editImage = inputs.length === 1 && inputs[0] !== undefined ? inputs[0] : inputs;
+    const mask = options.mask !== undefined ? parseEditInput(options.mask) : undefined;
+    const markup = options.markup !== undefined ? parseEditInput(options.markup) : undefined;
     const base = { api, model, outputDir, stream: Boolean(options.stream), outputFormat: options.outputFormat };
     return prompts.map((prompt) => operation === 'edit'
         ? {
             ...base,
             prompt,
             operation,
-            params: { ...common, image: editImage, prompt, mask: options.mask, input_fidelity: options.inputFidelity },
+            params: { ...common, image: editImage, prompt, mask, markup, input_fidelity: options.inputFidelity },
         }
         : { ...base, prompt, operation, params: { ...common, prompt } });
 }
